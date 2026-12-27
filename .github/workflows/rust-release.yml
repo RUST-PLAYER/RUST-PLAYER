@@ -100,9 +100,10 @@ jobs:
           workspaces: './src-tauri -> target'
       - run: npm ci
       - name: Initialize Tauri Android and build APK
-        env:
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.0.12077973
         run: |
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
+          ls -la "$NDK_HOME"
           npx --yes @tauri-apps/cli@2 android init --ci
           npx --yes @tauri-apps/cli@2 android build --apk --target aarch64,armv7,x86_64
       - uses: actions/upload-artifact@v7
