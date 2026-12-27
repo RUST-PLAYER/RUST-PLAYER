@@ -89,9 +89,45 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install Android NDK
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "ndk;27.0.12077973"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './native-player -> target'
+      - name: Build Native Player for Android (AArch64, ARMv7, x86_64)
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
+          cargo build --release --manifest-path native-player/Cargo.toml --target aarch64-linux-android
+          cargo build --release --manifest-path native-player/Cargo.toml --target armv7-linux-androideabi
+          cargo build --release --manifest-path native-player/Cargo.toml --target x86_64-linux-android
+          mkdir -p dist
+          cp native-player/target/aarch64-linux-android/release/librust_player_native.so dist/rust-player-android-aarch64.so
+          cp native-player/target/armv7-linux-androideabi/release/librust_player_native.so dist/rust-player-android-armv7.so
+          cp native-player/target/x86_64-linux-android/release/librust_player_native.so dist/rust-player-android-x86_64.so
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-player-android
+          path: dist/*.so
+          if-no-files-found: error
+
   publish:
     if: startsWith(github.ref, 'refs/tags/native-v')
-    needs: [windows, linux, macos]
+    needs: [windows, linux, macos, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
