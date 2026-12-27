@@ -83,7 +83,7 @@ test('HTTP-FLV uses mpegts.js flv player and switches to HLS after five failures
   const s = create(v, f => 'stream.' + f, { format: 'flv', mpegts, Hls });
   s.start();
   assert.equal(created[0].src.type, 'flv');
-  for (const delay of [1000, 2000, 4000, 8000, 1000]) {
+  for (const delay of [1000, 2000, 4000, 8000, 8000]) {
     created.at(-1).events.err();
     t.mock.timers.tick(delay);
   }

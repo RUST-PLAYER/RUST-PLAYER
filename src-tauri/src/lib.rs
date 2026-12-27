@@ -10,6 +10,8 @@ use quick_xml::Reader;
 use regex::Regex;
 use reqwest::Client;
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 
 fn client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
@@ -742,10 +744,186 @@ fn open_native_player(
     Err("External mpv/VLC launch is desktop-only; mobile uses native ExoPlayer.".into())
 }
 
+#[tauri::command]
+fn app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+fn exit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+static PROXY_PORT: OnceLock<u16> = OnceLock::new();
+
+fn rewrite_m3u8(body: &str, base: &reqwest::Url, port: u16, ua: &str, referer: &str) -> String {
+    let mut out = String::with_capacity(body.len() + 256);
+    for raw in body.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            out.push_str(raw);
+            out.push('\n');
+            continue;
+        }
+        let resolved = base.join(line).map(|u| u.to_string()).unwrap_or_else(|_| line.to_string());
+        let mut proxied = format!("http://127.0.0.1:{port}/stream?url={}", encode_component(&resolved));
+        if !ua.is_empty() {
+            proxied.push_str("&ua=");
+            proxied.push_str(&encode_component(ua));
+        }
+        if !referer.is_empty() {
+            proxied.push_str("&ref=");
+            proxied.push_str(&encode_component(referer));
+        }
+        out.push_str(&proxied);
+        out.push('\n');
+    }
+    out
+}
+
+async fn handle_proxy_conn(mut socket: TcpStream, port: u16) {
+    let mut buf = [0u8; 8192];
+    let n = match socket.read(&mut buf).await {
+        Ok(n) if n > 0 => n,
+        _ => return,
+    };
+    let req_text = String::from_utf8_lossy(&buf[..n]);
+    let first_line = req_text.lines().next().unwrap_or("");
+    let mut parts = first_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("");
+
+    if method == "OPTIONS" {
+        let _ = socket
+            .write_all(b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: *\r\nConnection: close\r\n\r\n")
+            .await;
+        return;
+    }
+    if method != "GET" || !target.starts_with("/stream") {
+        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n").await;
+        return;
+    }
+
+    let parsed_local = match reqwest::Url::parse(&format!("http://127.0.0.1:{port}{target}")) {
+        Ok(u) => u,
+        Err(_) => {
+            let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n").await;
+            return;
+        }
+    };
+
+    let mut stream_url = String::new();
+    let mut ua = String::new();
+    let mut referer = String::new();
+    for (k, v) in parsed_local.query_pairs() {
+        match k.as_ref() {
+            "url" => stream_url = v.into_owned(),
+            "ua" => ua = v.into_owned(),
+            "ref" => referer = v.into_owned(),
+            _ => {}
+        }
+    }
+
+    let parsed_remote = match reqwest::Url::parse(&stream_url) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => u,
+        _ => {
+            let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n").await;
+            return;
+        }
+    };
+
+    let mut req = client().get(parsed_remote.clone()).timeout(Duration::from_secs(30));
+    if !ua.is_empty() {
+        req = req.header("User-Agent", &ua);
+    }
+    if !referer.is_empty() {
+        req = req.header("Referer", &referer);
+    }
+
+    let mut resp = match req.send().await {
+        Ok(r) => r,
+        Err(_) => {
+            let _ = socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n").await;
+            return;
+        }
+    };
+
+    let status = resp.status();
+    if !status.is_success() {
+        let header = format!(
+            "HTTP/1.1 {} {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+            status.as_u16(),
+            status.canonical_reason().unwrap_or("Error")
+        );
+        let _ = socket.write_all(header.as_bytes()).await;
+        return;
+    }
+
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let is_hls = content_type.to_ascii_lowercase().contains("mpegurl")
+        || parsed_remote.path().to_ascii_lowercase().ends_with(".m3u8");
+
+    if is_hls {
+        if let Ok(text) = resp.text().await {
+            let rewritten = rewrite_m3u8(&text, &parsed_remote, port, &ua, &referer);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                rewritten.len()
+            );
+            let _ = socket.write_all(header.as_bytes()).await;
+            let _ = socket.write_all(rewritten.as_bytes()).await;
+        }
+        return;
+    }
+
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n"
+    );
+    if socket.write_all(header.as_bytes()).await.is_err() {
+        return;
+    }
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if socket.write_all(&chunk).await.is_err() {
+            break;
+        }
+    }
+}
+
+#[tauri::command]
+async fn start_stream_proxy() -> Result<u16, String> {
+    if let Some(&port) = PROXY_PORT.get() {
+        return Ok(port);
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("Failed to start stream proxy: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| e.to_string())?
+        .port();
+    let _ = PROXY_PORT.set(port);
+    tauri::async_runtime::spawn(async move {
+        loop {
+            if let Ok((socket, _)) = listener.accept().await {
+                tauri::async_runtime::spawn(handle_proxy_conn(socket, port));
+            }
+        }
+    });
+    Ok(port)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
+            app_version,
+            exit_app,
+            start_stream_proxy,
             open_native_player,
             http_request,
             stalker_request,

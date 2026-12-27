@@ -230,7 +230,7 @@ const SCR=['pl','home','set','app'];
 function show(id){if(id!=='app'){closeMulti();stop()}if(id==='set')renderSet();SCR.forEach(s=>$('#'+s).classList.toggle('hide',s!==id))}
 document.addEventListener('click',e=>{const g=e.target.closest('[data-go]');if(!g)return;const t=g.dataset.go;
  if(['live','vod','series'].includes(t)){show('app');setTab(t)}else show(t)});
-$('#hm').onclick=()=>show('home');$('#exit').onclick=()=>window.close();
+$('#hm').onclick=()=>show('home');$('#exit').onclick=()=>{const inv=tauriCore();if(inv)inv('exit_app').catch(()=>window.close());else window.close()};
 let editingIndex=null,health=[],healthRun=0;
 function paintHealth(){
  health.forEach((s,i)=>{const el=$('[data-health="'+i+'"]');if(el){el.textContent=s.text;el.dataset.state=s.state}});
@@ -631,14 +631,44 @@ function liveInfo(x){
  $('#epg').insertAdjacentHTML('beforebegin','<h4 class="guide-title">Channel guide</h4>');
  guideFor=x.stream_id;guide(x);
 }
+let streamProxyPort=0;
+function streamHeaders(){
+ const h={};
+ const ua=(localStorage.getItem('pulse_ua')||'').trim();
+ const ref=(localStorage.getItem('pulse_ref')||'').trim();
+ if(ua)h['User-Agent']=ua;
+ if(ref)h['Referer']=ref;
+ return Object.keys(h).length?h:null;
+}
+function buildProxyUrl(raw,headers){
+ if(!streamProxyPort||!headers||!/^https?:\/\//i.test(raw))return raw;
+ const q=new URLSearchParams({url:raw});
+ if(headers['User-Agent'])q.set('ua',headers['User-Agent']);
+ if(headers['Referer'])q.set('ref',headers['Referer']);
+ return `http://127.0.0.1:${streamProxyPort}/stream?${q.toString()}`;
+}
+function tryNativeFallback(rawUrl,headers,title){
+ const inv=tauriCore();
+ if(!inv)return;
+ inv('open_native_player',{url:rawUrl,userAgent:headers?.['User-Agent']||null,referer:headers?.['Referer']||null,title:title||null})
+  .then(()=>{const s=$('#play-status');if(s){s.hidden=false;s.textContent='Opened in native mpv/VLC player'}})
+  .catch(()=>{});
+}
 function liveFormat(){const v=localStorage.getItem('pulse_fmt');return v==='ts'||v==='flv'?v:'hls'}
 function liveSession(video,x,status){
+ const headers=streamHeaders();
+ const opts={
+  headers,
+  proxyUrl:streamProxyPort&&headers?buildProxyUrl:null,
+  onCodecFallback:(raw,h)=>tryNativeFallback(raw,h,x.name),
+  onStatus:status
+ };
  if(x.direct_url){
   const fmt=PulseFormats.detectStreamFormat(x.direct_url,liveFormat());
-  return PulsePlayback.create(video,()=>x.direct_url,{format:fmt,fixedFormat:true,onStatus:status});
+  return PulsePlayback.create(video,()=>x.direct_url,{...opts,format:fmt,fixedFormat:true});
  }
  return PulsePlayback.create(video,f=>mediaUrl('live',x.stream_id,f==='hls'?'m3u8':f==='flv'?'flv':'ts'),
-  {format:liveFormat(),onStatus:status});
+  {...opts,format:liveFormat()});
 }
 function isTvUi(){return document.documentElement.classList.contains('tv') || /AFT[A-Z0-9]+|Android TV|GoogleTV|Fire TV|SmartTV|PulseTV/i.test(navigator.userAgent)}
 function playLive(x){
@@ -702,8 +732,8 @@ addEventListener('keydown',e=>{if(['INPUT','BUTTON','SELECT','TEXTAREA'].include
  if(e.key==='f'){if(document.fullscreenElement)document.exitFullscreen();else video.requestFullscreen?.()}
  else if(e.key==='m')video.muted=!video.muted;else if(e.key===' '){e.preventDefault();video.paused?video.play().catch(()=>{}):video.pause()}});
 
-function renderSet(){const f=liveFormat(),t=localStorage.getItem('pulse_12')==='1';
- const T=[['pl','Change playlist',''],['guide','Custom XMLTV guide',A?.guideUrl?'Configured':'Optional'],['pin','Parental control',pin()?'PIN on':'Off'],['lang','Live stream format',{hls:'HLS',ts:'MPEG-TS',flv:'HTTP-FLV'}[f]],
+function renderSet(){const f=liveFormat(),t=localStorage.getItem('pulse_12')==='1',hasHdr=Boolean((localStorage.getItem('pulse_ua')||'').trim()||(localStorage.getItem('pulse_ref')||'').trim());
+ const T=[['pl','Change playlist',''],['guide','Custom XMLTV guide',A?.guideUrl?'Configured':'Optional'],['pin','Parental control',pin()?'PIN on':'Off'],['lang','Live stream format',{hls:'HLS',ts:'MPEG-TS',flv:'HTTP-FLV'}[f]],['headers','Stream headers (UA / Referer)',hasHdr?'Configured':'Default'],
  ['hl','Hide live categories',''],['hv','Hide movie categories',''],['hs','Hide series categories',''],
  ['cl','Clear history: channels',''],['cv','Clear history: movies',''],['cs','Clear history: series',''],
  ['tf','Time format',t?'12-hour':'24-hour'],['wipe','Remove all playlists',''],['about','Version',VER?'v'+VER:'']];
@@ -714,8 +744,16 @@ $('#sgrid').onclick=e=>{const b=e.target.closest('[data-s]');if(!b)return;const 
   if(!A)return dlg('Connect first','<p>Connect a playlist before setting its guide URL.</p>');
   return dlg('Custom XMLTV guide',`<p>Optional XMLTV URL from your provider. Leave empty to use the playlist server.</p><input id="guide-url" type="url" placeholder="https://example.com/guide.xml" value="${esc(A.guideUrl||'')}">`,'Save',()=>{
    const url=$('#guide-url').value.trim();if(url&&!/^https?:\/\//i.test(url))return 'Enter an HTTP or HTTPS URL.';
-   A.guideUrl=url;const l=store.get().map(x=>x.url===A.url&&x.user===A.user?{...x,guideUrl:url}:x);
+   A.guideUrl=url;const l=store.get().map(x=>acctKey(x)===acctKey(A)?{...x,guideUrl:url}:x);
    store.set(l);xmlCache.clear();renderSet()
+  })
+ }
+ if(k==='headers'){
+  const ua=localStorage.getItem('pulse_ua')||'',ref=localStorage.getItem('pulse_ref')||'';
+  return dlg('Stream headers',`<p>Optional custom User-Agent or Referer sent via the Rust stream proxy.</p><label for="ua-in">User-Agent</label><input id="ua-in" placeholder="Default" value="${esc(ua)}"><label for="ref-in">Referer</label><input id="ref-in" placeholder="Optional" value="${esc(ref)}">`,'Save',()=>{
+   localStorage.setItem('pulse_ua',$('#ua-in').value.trim());
+   localStorage.setItem('pulse_ref',$('#ref-in').value.trim());
+   renderSet()
   })
  }
  if(k==='lang'){
@@ -734,6 +772,10 @@ $('#sgrid').onclick=e=>{const b=e.target.closest('[data-s]');if(!b)return;const 
    dlg('Hide categories','<div class="cats-chk">'+cs.map(c=>`<label><input type="checkbox" value="${esc(c.category_id)}" ${hd.has(String(c.category_id))?'checked':''}>${esc(c.category_name)}</label>`).join('')+'</div>','Save',()=>{
     const all=J('pulse_hidden',{});all[t]=[...document.querySelectorAll('.cats-chk input:checked')].map(i=>i.value);localStorage.setItem('pulse_hidden',JSON.stringify(all))})};
   if(cache[t])go();else Promise.all([api(K[t][0]),api(K[t][1])]).then(([c,s])=>{cache[t]={cats:Array.isArray(c)?c:[],list:Array.isArray(s)?s:[]};go()}).catch(()=>dlg('Could not load','<p>Could not load categories.</p>'))}};
-show('pl');checkSaved();window.pulse&&pulse.version().then(v=>VER=v).catch(()=>{});
+show('pl');checkSaved();
+if(tauriCore()){
+ tauriCore()('app_version').then(v=>{VER=v}).catch(()=>{});
+ tauriCore()('start_stream_proxy').then(p=>{streamProxyPort=p||0}).catch(()=>{});
+}else if(window.pulse){pulse.version().then(v=>VER=v).catch(()=>{})}
 </script>
 <script src="fullscreen.js"></script></body></html>

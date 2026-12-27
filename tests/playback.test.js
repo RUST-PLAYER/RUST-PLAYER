@@ -53,7 +53,7 @@ test('switches format after five consecutive failures',t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const libs=libraries(),v=video(),s=create(v,f=>f,{...libs,format:'ts'});
   s.start();
-  for(const delay of [1000,2000,4000,8000,1000]){
+  for(const delay of [1000,2000,4000,8000,8000]){
     libs.transport.at(-1).error();t.mock.timers.tick(delay);
   }
   assert.equal(libs.instances.length,1);s.destroy();

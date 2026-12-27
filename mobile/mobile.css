@@ -13,7 +13,7 @@ video{background:#000}
 header{padding:4px 12px;gap:4px}
 header input{width:clamp(80px,15vw,180px)}
 .tab{padding:14px 8px;font-size:14px}
-#exit{display:none}
+@media(pointer:coarse){#exit{display:none}}
 @media(max-width:700px) and (orientation:portrait), (max-width:520px){
   #app{grid-template-rows:auto minmax(0,1fr)}
   header{grid-template-columns:auto 1fr;gap:4px 8px;padding:8px}

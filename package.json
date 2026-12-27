@@ -8,16 +8,9 @@
     "node": ">=24"
   },
   "scripts": {
-    "start": "electron .",
-    "dist": "electron-builder --win nsis --x64 --publish never",
-    "dist:mac": "electron-builder --mac dmg --x64 --arm64 --publish never",
-    "dist:linux": "electron-builder --linux AppImage --x64 --publish never",
-    "build:mobile": "node scripts/build-mobile.js",
-    "sync:mobile": "npm run build:mobile && cap sync",
+    "build:tauri": "node scripts/build-tauri.js",
     "test": "node --test",
-    "test:electron": "electron scripts/smoke-electron.cjs",
-    "tauri": "tauri",
-    "setup:android-signing": "node scripts/setup-android-signing.js"
+    "tauri": "tauri"
   },
   "dependencies": {
     "@capacitor/android": "7.6.11",
