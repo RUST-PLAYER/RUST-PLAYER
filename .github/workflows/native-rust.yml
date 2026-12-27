@@ -56,21 +56,57 @@ jobs:
           path: native-player/target/release/rust-player-native
           if-no-files-found: error
 
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './native-player -> target'
+      - name: Install Android NDK and cargo-apk
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "ndk;27.0.12077973" "platforms;android-35" "build-tools;35.0.0"
+          cargo install cargo-apk --locked
+      - name: Build native Android APK
+        run: |
+          export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.0.12077973"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          cargo apk build --release --manifest-path native-player/Cargo.toml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-player-native-android
+          path: native-player/target/release/apk/*.apk
+          if-no-files-found: error
+
   publish:
     if: startsWith(github.ref, 'refs/tags/native-v')
-    needs: [windows, linux, macos]
+    needs: [windows, linux, macos, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
         with:
           path: release-files
-      - name: Generate SHA-256 checksums
+      - name: Rename platform assets and generate SHA-256 checksums
         run: |
-          cd release-files
-          find . -type f ! -name 'SHA256SUMS.txt' | sort | xargs sha256sum > SHA256SUMS.txt
+          mkdir -p dist-release
+          mv release-files/rust-player-native-windows/rust-player-native.exe dist-release/rust-player-windows.exe
+          mv release-files/rust-player-native-linux/rust-player-native dist-release/rust-player-linux
+          mv release-files/rust-player-native-macos/rust-player-native dist-release/rust-player-macos
+          if [ -d release-files/rust-player-native-android ]; then
+            cp release-files/rust-player-native-android/*.apk dist-release/ || true
+          fi
+          cd dist-release
+          sha256sum * > SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3
         with:
-          files: |
-            release-files/**/*
-            release-files/SHA256SUMS.txt
+          files: dist-release/*
           fail_on_unmatched_files: true

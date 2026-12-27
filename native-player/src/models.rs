@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub enum LoginType {
     Xtream,
     M3uUrl,
+    Stalker,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -13,6 +14,9 @@ pub struct Playlist {
     pub url: String,
     pub user: String,
     pub pass: String,
+    #[serde(default)]
+    pub mac: String,
+    #[serde(default)]
     pub guide_url: String,
 }
 
@@ -30,6 +34,12 @@ pub struct StreamItem {
     pub icon: String,
     pub direct_url: Option<String>,
     pub container_ext: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct EpgEntry {
+    pub start: String,
+    pub title: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +88,8 @@ pub struct AppSettings {
     pub user_agent: String,
     pub referer: String,
     pub use_12h: bool,
+    #[serde(default)]
+    pub parental_pin: String,
 }
 
 impl Default for AppSettings {
@@ -87,6 +99,7 @@ impl Default for AppSettings {
             user_agent: "RustPlayer/1.0".into(),
             referer: String::new(),
             use_12h: false,
+            parental_pin: String::new(),
         }
     }
 }

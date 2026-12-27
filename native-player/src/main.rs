@@ -1,10 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod models;
-mod providers;
-mod ui;
-
 use eframe::egui;
+use rust_player_native::ui;
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {

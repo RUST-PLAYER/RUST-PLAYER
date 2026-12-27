@@ -1,4 +1,4 @@
-use crate::models::{AppSettings, Category, LiveFormat, Playlist, StreamItem, Tab};
+use crate::models::{AppSettings, Category, EpgEntry, LiveFormat, Playlist, StreamItem, Tab};
 use reqwest::blocking::Client;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -272,4 +272,174 @@ pub fn launch_native_player(url: &str, title: &str, settings: &AppSettings) -> R
     }
 
     Err("No native player found. Install mpv or VLC for full HEVC/AC3/DTS playback.".into())
+}
+
+pub fn is_adult_category(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    ["adult", "xxx", "18+", "porn", "erotic"]
+        .iter()
+        .any(|k| l.contains(k))
+}
+
+pub fn normalize_mac(raw: &str) -> Result<String, String> {
+    let hex: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if hex.len() != 12 {
+        return Err("Enter a valid MAC address (e.g. 00:1A:79:XX:XX:XX).".into());
+    }
+    Ok(format!(
+        "{}:{}:{}:{}:{}:{}",
+        &hex[0..2],
+        &hex[2..4],
+        &hex[4..6],
+        &hex[6..8],
+        &hex[8..10],
+        &hex[10..12]
+    ))
+}
+
+pub fn fetch_stalker_channels(p: &Playlist) -> Result<(Vec<Category>, Vec<StreamItem>), String> {
+    let base = normalize_url(&p.url)?.trim_end_matches("/c").to_string();
+    let mac = normalize_mac(&p.mac)?;
+    let client = http_client()?;
+    let cookie = format!("mac={mac}");
+
+    let hs: Value = client
+        .get(format!("{base}/portal.php?type=stb&action=handshake&token=&JsHttpRequest=1-xml"))
+        .header("Cookie", &cookie)
+        .header("X-User-Agent", "Model: MAG250; Link: WiFi")
+        .send()
+        .map_err(|e| format!("Portal unreachable: {e}"))?
+        .json()
+        .map_err(|e| format!("Invalid handshake response: {e}"))?;
+
+    let token = hs["js"]["token"]
+        .as_str()
+        .ok_or_else(|| "Portal rejected MAC address or handshake failed.".to_string())?;
+    let auth = format!("Bearer {token}");
+
+    let genres_json: Value = client
+        .get(format!("{base}/portal.php?type=itv&action=get_genres&JsHttpRequest=1-xml"))
+        .header("Cookie", &cookie)
+        .header("Authorization", &auth)
+        .send()
+        .map_err(|e| e.to_string())?
+        .json()
+        .map_err(|e| e.to_string())?;
+
+    let chans_json: Value = client
+        .get(format!("{base}/portal.php?type=itv&action=get_all_channels&JsHttpRequest=1-xml"))
+        .header("Cookie", &cookie)
+        .header("Authorization", &auth)
+        .send()
+        .map_err(|e| e.to_string())?
+        .json()
+        .map_err(|e| e.to_string())?;
+
+    let cats = genres_json["js"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|g| Category {
+                    id: g["id"].to_string().trim_matches('"').to_string(),
+                    name: g["title"].as_str().unwrap_or("Category").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let raw_list = chans_json["js"]["data"]
+        .as_array()
+        .or_else(|| chans_json["js"].as_array());
+
+    let items = raw_list
+        .map(|arr| {
+            arr.iter()
+                .map(|ch| {
+                    let cmd = ch["cmd"].as_str().unwrap_or("").trim();
+                    let cleaned = cmd.strip_prefix("ffmpeg ").unwrap_or(cmd).trim();
+                    let direct = if cleaned.starts_with("http://") || cleaned.starts_with("https://") {
+                        Some(cleaned.to_string())
+                    } else {
+                        None
+                    };
+                    StreamItem {
+                        id: ch["id"].to_string().trim_matches('"').to_string(),
+                        name: ch["name"].as_str().unwrap_or("Channel").to_string(),
+                        category_id: ch["tv_genre_id"].to_string().trim_matches('"').to_string(),
+                        icon: ch["logo"].as_str().unwrap_or_default().to_string(),
+                        direct_url: direct,
+                        container_ext: "ts".into(),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok((cats, items))
+}
+
+pub fn fetch_xtream_epg(p: &Playlist, stream_id: &str) -> Vec<EpgEntry> {
+    let Ok(base) = normalize_url(&p.url) else { return Vec::new() };
+    let Ok(mut u) = url::Url::parse(&format!("{base}/player_api.php")) else { return Vec::new() };
+    {
+        let mut q = u.query_pairs_mut();
+        q.append_pair("username", &p.user);
+        q.append_pair("password", &p.pass);
+        q.append_pair("action", "get_short_epg");
+        q.append_pair("stream_id", stream_id);
+        q.append_pair("limit", "6");
+    }
+    let Ok(resp) = http_client().and_then(|c| c.get(u).send().map_err(|e| e.to_string())) else {
+        return Vec::new();
+    };
+    let Ok(json) = resp.json::<Value>() else { return Vec::new() };
+    json["epg_listings"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| {
+                    let title = e["title"].as_str()?.to_string();
+                    let start = e["start"].as_str().unwrap_or("").to_string();
+                    Some(EpgEntry { start, title })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Launches up to 4 streams side-by-side in mpv (Multi-view).
+pub fn launch_multiview(urls: &[(String, String)], settings: &AppSettings) -> Result<usize, String> {
+    if urls.is_empty() {
+        return Err("No channels selected for multi-view.".into());
+    }
+    let geom = ["50%x50%+0+0", "50%x50%+50%+0", "50%x50%+0+50%", "50%x50%+50%+50%"];
+    let mut launched = 0usize;
+    for (idx, (title, url)) in urls.iter().take(4).enumerate() {
+        let mut cmd = Command::new("mpv");
+        cmd.arg("--force-window=immediate")
+            .arg(format!("--geometry={}", geom[idx]))
+            .arg(format!("--title={title}"));
+        if idx > 0 {
+            cmd.arg("--mute=yes");
+        }
+        if !settings.user_agent.is_empty() {
+            cmd.arg(format!("--user-agent={}", settings.user_agent));
+        }
+        if !settings.referer.is_empty() {
+            cmd.arg(format!("--referrer={}", settings.referer));
+        }
+        cmd.arg(url);
+        if cmd.spawn().is_ok() {
+            launched += 1;
+        }
+    }
+    if launched == 0 {
+        Err("Install mpv to use multi-view playback.".into())
+    } else {
+        Ok(launched)
+    }
 }
