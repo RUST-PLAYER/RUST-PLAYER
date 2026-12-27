@@ -5,7 +5,7 @@
 <h1 align="center">Rust Player</h1>
 
 <p align="center">
-  Open-source IPTV player for Xtream Codes, M3U/M3U8, and Stalker Portals — built with a <strong>Rust (Tauri v2)</strong> shell for Windows, macOS, Linux, Android, and Fire TV.
+  Open-source IPTV player for Xtream Codes, M3U/M3U8, and Stalker Portals — built with <strong>Pure Rust (`eframe` + `egui` + `glow` + `libmpv`)</strong> for Windows, macOS, Linux, Android, and Fire TV with <strong>Zero WebViews</strong>.
 </p>
 
 <p align="center">
@@ -18,10 +18,13 @@
 
 ## Architecture
 
-Rust Player uses a **Rust (Tauri v2)** native shell with each platform's built-in WebView (`WebView2`, `WebKit`, `WebKitGTK`, `Android System WebView`) instead of bundling Electron/Chromium.
+Rust Player is a 100% native Rust application powered by `eframe` and `egui` with a `glow` OpenGL/GLES rendering backend. It completely eliminates WebViews across all platforms.
 
-- **Playback (desktop):** Video and audio play through **mpv embedded directly inside the app window** (`--wid`), including HEVC/H.265, AC3/E-AC3, and DTS. The Windows installer bundles mpv, so no separate install is required; single-view and multi-view both use embedded mpv on Windows.
-- **Playback (mobile/TV):** Browser MSE playback via `hls.js`, `mpegts.js`, and optional `dashjs` (`HLS`, `MPEG-TS`, `HTTP-FLV`, `MPEG-DASH`, and direct video), plus a Media3 **ExoPlayer** activity on Android / Fire TV.
+- **Embedded Video Engine:** High-performance hardware-accelerated video decoding and FBO rendering via dynamically loaded `libmpv` (`mpv_render_context` API). Decoded frames are rendered directly into OpenGL textures and composited inside the native UI rects.
+- **Dynamic Loader (`libloading`):** Automatically locates and loads `libmpv-2.dll` / `libmpv.2.dylib` / `libmpv.so` at runtime from application resource folders or system paths. No build-time C library linking required.
+- **Cross-Platform GL Loader (`gl_loader`):** Custom dynamic OpenGL/GLES proc address resolution across Windows (`wglGetProcAddress`), macOS (`OpenGL.framework`), Linux (`glXGetProcAddressARB`), and Android/Fire TV (`eglGetProcAddress`).
+- **Multi-View Grid:** Run 2 or 4 simultaneous live streams in an in-app grid with independent audio muting and hardware-accelerated FBO targets per slot.
+- **Low-Stutter IPTV Tuning:** Built-in copy-back hardware decoding (`hwdec=auto-copy` / `mediacodec-copy`), aggressive stream caching (`cache=yes`, `demuxer-max-bytes=64M`), and vsync synchronization.
 
 ---
 
@@ -31,13 +34,11 @@ Pre-built binaries and `SHA256SUMS.txt` checksums are attached to each release o
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| **Firestick / Fire TV** | Downloader code: **`6711683`** | Open *Downloader by AFTVnews*, enter **6711683**, and install the APK. Requires Fire OS (not Vega OS). |
+| **Firestick / Fire TV** | Downloader code: **`6711683`** | Sideload APK with embedded OpenGL / libmpv support. |
 | **Android & Android TV** | `.apk` (`aarch64`, `armv7`, `x86_64`) | Sideload on phones, tablets, or Android TV. |
-| **Windows** | `.exe` / `.msi` | x64 Tauri v2 installer. |
-| **macOS** | `.dmg` | Drag Rust Player to Applications. |
-| **Linux** | `.AppImage` / `.deb` | Run the AppImage or install the `.deb` package. |
-
-Desktop builds are currently unsigned, so Windows SmartScreen or macOS Gatekeeper may display a warning on first launch. Verify downloads against `SHA256SUMS.txt` on the release page.
+| **Windows** | `.zip` / installer | x64 native Windows binary with bundled `libmpv-2.dll`. |
+| **macOS** | `.tar.gz` / `.dmg` | Native Apple Silicon / Intel binary. |
+| **Linux** | `.tar.gz` / AppImage | Native Linux binary with OpenGL / X11 / Wayland support. |
 
 ---
 
@@ -45,7 +46,7 @@ Desktop builds are currently unsigned, so Windows SmartScreen or macOS Gatekeepe
 
 1. Open Rust Player and select **Add playlist**.
 2. Choose **Xtream Codes**, **M3U / M3U8 (URL or local file)**, or **Stalker Portal (MAC)**.
-3. Enter your provider details (or import a `.m3u` / `.m3u8` file) and select **Save and connect**.
+3. Enter your provider details and select **Save and connect**.
 4. Browse **Live TV**, **Movies**, or **Series** from the Home screen.
 
 ---
@@ -56,25 +57,33 @@ Desktop builds are currently unsigned, so Windows SmartScreen or macOS Gatekeepe
 | --- | :---: | :---: | :---: | :---: |
 | License | MIT (open-source) | Proprietary | GPL (open-source) | GPL (open-source) |
 | Price / ads | Free, no ads | Free tier + paid Pro | Free, no ads | Free, no ads |
-| Runtime | Rust (Tauri v2) + WebView | Native Android | Native C | Native C++ |
+| Runtime | Pure Rust (`eframe` + `egui` + `glow`) | Native Android | Native C | Native C++ |
+| WebViews | **Zero (100% Native)** | No | No | No |
 | Desktop (Win / macOS / Linux) | Yes | No | Yes | Yes |
 | Android / Android TV / Fire TV | Yes | Yes | Yes | Yes |
 | Xtream Codes / M3U / Stalker | Yes | Yes | M3U only | Via add-on |
-| Multi-view (2 or 4 streams) | Included | Paid Pro | No | No |
+| Multi-view (2 or 4 streams) | Included (Embedded GL) | Paid Pro | No | No |
 | EPG (Xtream + XMLTV) | Yes | Yes | No | Via add-on |
 | Auto-reconnect & format switch | Yes (`HLS ↔ TS`, `FLV → HLS`) | Partial | No | Add-on dependent |
 | Startup playlist health checks | Yes | No | No | No |
 | Full-screen + remote D-pad nav | Yes | Yes | Basic | Yes |
 | Parental PIN & hidden categories | Yes | Yes | No | Yes |
 
-### Current Limitations
+---
 
-- Windows desktop uses the bundled embedded mpv player. macOS/Linux desktop and mobile/TV builds still use WebView playback; HEVC/H.265, AC3/E-AC3, and DTS on macOS/Linux may require an installed `mpv` or `vlc`.
-- Desktop and Android builds are unsigned in public CI releases.
-- Credentials are stored locally in WebView storage; prefer `https://` provider URLs where supported.
+## Building from Source
+
+To build `rust-player-native` from source:
+
+```bash
+cd native-player
+cargo build --release
+```
+
+Ensure a compatible `libmpv` shared library (`libmpv-2.dll` on Windows, `libmpv.2.dylib` on macOS, `libmpv.so` on Linux) is placed next to the executable or in a `resources/` folder.
 
 ---
 
 ## License
 
-Released under the [MIT License](LICENSE). Uses Tauri v2, `hls.js`, `mpegts.js`, and IBM Plex fonts.
+Released under the [MIT License](LICENSE). Uses `eframe`/`egui`, `glow`, `libloading`, and `libmpv`.
