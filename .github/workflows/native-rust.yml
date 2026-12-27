@@ -1,0 +1,76 @@
+name: Release Rust Player Native (egui + mpv, No WebView)
+on:
+  workflow_dispatch:
+  push:
+    tags: ['native-v*']
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './native-player -> target'
+      - run: cargo build --release --manifest-path native-player/Cargo.toml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-player-native-windows
+          path: native-player/target/release/rust-player-native.exe
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './native-player -> target'
+      - name: Install egui Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libgtk-3-dev
+      - run: cargo build --release --manifest-path native-player/Cargo.toml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-player-native-linux
+          path: native-player/target/release/rust-player-native
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './native-player -> target'
+      - run: cargo build --release --manifest-path native-player/Cargo.toml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-player-native-macos
+          path: native-player/target/release/rust-player-native
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/native-v')
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: release-files
+      - name: Generate SHA-256 checksums
+        run: |
+          cd release-files
+          find . -type f ! -name 'SHA256SUMS.txt' | sort | xargs sha256sum > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            release-files/**/*
+            release-files/SHA256SUMS.txt
+          fail_on_unmatched_files: true
