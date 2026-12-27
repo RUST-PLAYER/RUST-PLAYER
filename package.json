@@ -16,6 +16,7 @@
     "sync:mobile": "npm run build:mobile && cap sync",
     "test": "node --test",
     "test:electron": "electron scripts/smoke-electron.cjs",
+    "tauri": "tauri",
     "setup:android-signing": "node scripts/setup-android-signing.js"
   },
   "dependencies": {
