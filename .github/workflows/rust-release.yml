@@ -105,7 +105,7 @@ jobs:
           export NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
           ls -la "$NDK_HOME"
           npx --yes @tauri-apps/cli@2 android init --ci
-          npx --yes @tauri-apps/cli@2 android build --apk --target aarch64,armv7,x86_64
+          npx --yes @tauri-apps/cli@2 android build --apk --target aarch64 armv7 x86_64
       - uses: actions/upload-artifact@v7
         with:
           name: rust-player-android
