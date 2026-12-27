@@ -103,9 +103,9 @@ jobs:
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           export NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
-          ls -la "$NDK_HOME"
-          npx --yes @tauri-apps/cli@2 android init --ci
-          npx --yes @tauri-apps/cli@2 android build --apk --target aarch64 armv7 x86_64
+          npm install --no-save @tauri-apps/cli@2
+          npx tauri android init --ci
+          npx tauri android build --apk --target aarch64 armv7 x86_64
       - uses: actions/upload-artifact@v7
         with:
           name: rust-player-android
@@ -120,7 +120,13 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: release-files
+      - name: Generate SHA-256 checksums
+        run: |
+          cd release-files
+          find . -type f ! -name 'SHA256SUMS.txt' | sort | xargs sha256sum > SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3
         with:
-          files: release-files/**/*
+          files: |
+            release-files/**/*
+            release-files/SHA256SUMS.txt
           fail_on_unmatched_files: true
