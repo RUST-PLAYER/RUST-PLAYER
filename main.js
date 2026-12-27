@@ -5,7 +5,7 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 ipcMain.handle('app-version', () => app.getVersion());
 function create() {
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
-  const w = new BrowserWindow({ width, height, backgroundColor: '#0a0a0a', title: 'Pulse Player', icon: path.join(__dirname, 'build', 'icon.png'),
+  const w = new BrowserWindow({ width, height, backgroundColor: '#0a0a0a', title: 'Rust Player', icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: { webSecurity: false, contextIsolation: true, spellcheck: false, backgroundThrottling: false, preload: path.join(__dirname, 'preload.js') } });
   Menu.setApplicationMenu(null);
   w.maximize();

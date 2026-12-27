@@ -31,6 +31,13 @@
       "../build/icon.png",
       "../build/icon.ico",
       "../build/icon-mac.png"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installerIcon": "../build/icon.ico",
+        "installerSidebar": "../build/installer-sidebar.bmp",
+        "installerHeader": "../build/installer-header.bmp"
+      }
+    }
   }
 }

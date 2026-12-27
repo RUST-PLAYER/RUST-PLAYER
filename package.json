@@ -1,8 +1,8 @@
 {
-  "name": "pulse-player",
+  "name": "rust-player",
   "version": "1.8.2",
-  "description": "Pulse Player - Xtream Codes IPTV player",
-  "author": "Pulse",
+  "description": "Rust Player - Xtream Codes IPTV player",
+  "author": "Rust Player",
   "main": "main.js",
   "engines": {
     "node": ">=24"
@@ -42,7 +42,7 @@
   },
   "build": {
     "appId": "com.pulse.player",
-    "productName": "Pulse Player",
+    "productName": "Rust Player",
     "directories": {
       "output": "dist"
     },
@@ -72,7 +72,7 @@
     "mac": {
       "target": "dmg",
       "icon": "build/icon-mac.png",
-      "artifactName": "Pulse-Player-mac-${arch}.${ext}",
+      "artifactName": "Rust-Player-mac-${arch}.${ext}",
       "category": "public.app-category.entertainment"
     },
     "linux": {
@@ -81,7 +81,7 @@
       ],
       "icon": "build/icons",
       "category": "AudioVideo",
-      "artifactName": "Pulse-Player-Linux-${arch}.${ext}"
+      "artifactName": "Rust-Player-Linux-${arch}.${ext}"
     },
     "nsis": {
       "installerIcon": "build/icon.ico",
@@ -91,11 +91,11 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Pulse Player",
-      "artifactName": "Pulse-Player-Setup.${ext}",
+      "shortcutName": "Rust Player",
+      "artifactName": "Rust-Player-Setup.${ext}",
       "deleteAppDataOnUninstall": false
     }
   },
   "license": "MIT",
-  "homepage": "https://github.com/djs122/PULSE-PLAYER"
+  "homepage": "https://github.com/RUST-PLAYER/RUST-PLAYER"
 }

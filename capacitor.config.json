@@ -1,6 +1,6 @@
 {
   "appId": "com.pulse.player",
-  "appName": "Pulse Player",
+  "appName": "Rust Player",
   "webDir": "www",
   "android": {
     "allowMixedContent": true
