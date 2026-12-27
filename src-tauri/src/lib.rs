@@ -704,13 +704,338 @@ fn find_player_bin(names: &[&str], extra_paths: &[&str]) -> Option<String> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(serde::Deserialize)]
+struct PlayerBounds {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), windows))]
+mod embedded_player {
+    use super::PlayerBounds;
+    use std::io::Write;
+    use std::process::Child;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use tauri::{AppHandle, Emitter, Manager};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE,
+        HWND_TOP, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+        WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        WS_VISIBLE,
+    };
+
+    const PLAYER_PREFIX: &str = "mpv-video-";
+    static ACTIVE: Mutex<Vec<(String, Embedded)>> = Mutex::new(Vec::new());
+    static NEXT_GEN: AtomicU64 = AtomicU64::new(1);
+
+    struct Embedded {
+        generation: u64,
+        child: Arc<Mutex<Option<Child>>>,
+        pipe: Option<String>,
+    }
+
+    fn label(slot: &str) -> String {
+        let clean: String = slot
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(16)
+            .collect();
+        let clean = if clean.is_empty() { "main".to_string() } else { clean };
+        format!("{PLAYER_PREFIX}{clean}")
+    }
+
+    pub fn pipe_path(slot: &str) -> String {
+        let n = NEXT_GEN.fetch_add(1, Ordering::SeqCst);
+        format!(
+            r"\\.\pipe\rust-player-mpv-{}-{}-{}",
+            std::process::id(),
+            label(slot).trim_start_matches(PLAYER_PREFIX),
+            n
+        )
+    }
+
+    pub fn container(app: &AppHandle, slot: &str, bounds: &PlayerBounds) -> Result<HWND, String> {
+        let window_label = label(slot);
+        let window = match app.get_window(&window_label) {
+            Some(w) => w,
+            None => tauri::window::WindowBuilder::new(app, &window_label)
+                .title("")
+                .inner_size(bounds.width.max(1) as f64, bounds.height.max(1) as f64)
+                .decorations(false)
+                .shadow(false)
+                .skip_taskbar(true)
+                .resizable(false)
+                .focused(false)
+                .visible(false)
+                .build()
+                .map_err(|e| format!("Failed to create embedded video surface: {e}"))?,
+        };
+        let child = window.hwnd().map_err(|e| e.to_string())?;
+        let main = app
+            .get_webview_window("main")
+            .ok_or_else(|| "Main window not available".to_string())?;
+        let parent = main.hwnd().map_err(|e| e.to_string())?;
+        unsafe {
+            let current = GetWindowLongPtrW(child, GWL_STYLE) as u32;
+            let style = (current
+                & !(WS_POPUP.0
+                    | WS_CAPTION.0
+                    | WS_THICKFRAME.0
+                    | WS_MINIMIZEBOX.0
+                    | WS_MAXIMIZEBOX.0
+                    | WS_SYSMENU.0))
+                | WS_CHILD.0
+                | WS_CLIPCHILDREN.0
+                | WS_CLIPSIBLINGS.0
+                | WS_VISIBLE.0;
+            SetWindowLongPtrW(child, GWL_STYLE, style as isize);
+            SetParent(child, Some(parent))
+                .map_err(|e| format!("Failed to embed video surface: {e}"))?;
+            SetWindowPos(
+                child,
+                Some(HWND_TOP),
+                bounds.x,
+                bounds.y,
+                bounds.width.max(1),
+                bounds.height.max(1),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+            .map_err(|e| format!("Failed to position video surface: {e}"))?;
+        }
+        Ok(child)
+    }
+
+    fn place(app: &AppHandle, slot: &str, bounds: &PlayerBounds) {
+        if let Some(window) = app.get_window(&label(slot)) {
+            if let Ok(child) = window.hwnd() {
+                unsafe {
+                    let _ = SetWindowPos(
+                        child,
+                        Some(HWND_TOP),
+                        bounds.x,
+                        bounds.y,
+                        bounds.width.max(1),
+                        bounds.height.max(1),
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn update_bounds(app: &AppHandle, slot: &str, bounds: &PlayerBounds) {
+        let active = ACTIVE
+            .lock()
+            .map(|list| list.iter().any(|(s, _)| s == slot))
+            .unwrap_or(false);
+        if !active {
+            return;
+        }
+        place(app, slot, bounds);
+    }
+
+    fn hide_container(app: &AppHandle, slot: &str) {
+        if let Some(window) = app.get_window(&label(slot)) {
+            if let Ok(child) = window.hwnd() {
+                unsafe {
+                    let _ = ShowWindow(child, SW_HIDE);
+                }
+            }
+        }
+    }
+
+    fn stop_slot_inner(app: &AppHandle, slot: &str) -> Option<Embedded> {
+        let removed = ACTIVE.lock().ok().and_then(|mut list| {
+            list.iter()
+                .position(|(s, _)| s == slot)
+                .map(|i| list.remove(i).1)
+        });
+        if let Some(player) = removed.as_ref() {
+            if let Ok(mut guard) = player.child.lock() {
+                if let Some(mut child) = guard.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+        hide_container(app, slot);
+        removed
+    }
+
+    pub fn stop_slot(app: &AppHandle, slot: &str) {
+        stop_slot_inner(app, slot);
+    }
+
+    pub fn stop(app: &AppHandle) {
+        let slots: Vec<String> = ACTIVE
+            .lock()
+            .map(|list| list.iter().map(|(s, _)| s.clone()).collect())
+            .unwrap_or_default();
+        for slot in slots {
+            stop_slot_inner(app, &slot);
+        }
+    }
+
+    pub fn start(app: AppHandle, slot: String, child: Child, pipe: Option<String>) {
+        let generation = NEXT_GEN.fetch_add(1, Ordering::SeqCst);
+        let slot_handle = Arc::new(Mutex::new(Some(child)));
+        if let Ok(mut list) = ACTIVE.lock() {
+            if let Some(pos) = list.iter().position(|(s, _)| s == &slot) {
+                list.remove(pos);
+            }
+            list.push((
+                slot.clone(),
+                Embedded {
+                    generation,
+                    child: slot_handle.clone(),
+                    pipe,
+                },
+            ));
+        }
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let exited = {
+                let mut guard = match slot_handle.lock() {
+                    Ok(g) => g,
+                    Err(_) => break,
+                };
+                match guard.as_mut() {
+                    Some(proc) => match proc.try_wait() {
+                        Ok(Some(_)) => {
+                            guard.take();
+                            true
+                        }
+                        Ok(None) => false,
+                        Err(_) => {
+                            guard.take();
+                            true
+                        }
+                    },
+                    None => break,
+                }
+            };
+            if exited {
+                let is_current = ACTIVE
+                    .lock()
+                    .map(|mut list| {
+                        if let Some(pos) = list
+                            .iter()
+                            .position(|(s, p)| s == &slot && p.generation == generation)
+                        {
+                            list.remove(pos);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if is_current {
+                    hide_container(&app, &slot);
+                    let _ = app.emit("native-player-closed", slot.clone());
+                }
+                break;
+            }
+        });
+    }
+
+    pub fn set_muted(slot: &str, muted: bool) {
+        let pipe = ACTIVE.lock().ok().and_then(|list| {
+            list.iter()
+                .find(|(s, _)| s == slot)
+                .and_then(|(_, p)| p.pipe.clone())
+        });
+        if let Some(pipe) = pipe {
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&pipe)
+            {
+                let _ = writeln!(file, "{{\"command\":[\"set_property\",\"mute\",{muted}]}}");
+                let _ = file.flush();
+            }
+        }
+    }
+}
+
+fn cleanup_native_player(app: &tauri::AppHandle) {
+    #[cfg(all(not(any(target_os = "android", target_os = "ios")), windows))]
+    embedded_player::stop(app);
+    #[cfg(not(all(not(any(target_os = "android", target_os = "ios")), windows)))]
+    let _ = app;
+}
+
+static MPV_PATH: OnceLock<Option<String>> = OnceLock::new();
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn resolve_mpv(app: &tauri::AppHandle) -> Option<String> {
+    MPV_PATH
+        .get_or_init(|| {
+            let exe_name = if cfg!(windows) { "mpv.exe" } else { "mpv" };
+            let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+            if let Ok(res_dir) = app.path().resource_dir() {
+                candidates.push(res_dir.join("resources").join(exe_name));
+                candidates.push(res_dir.join(exe_name));
+                candidates.push(res_dir.join("mpv").join(exe_name));
+            }
+            if let Ok(exe) = std::env::current_exe() {
+                if let Some(dir) = exe.parent() {
+                    candidates.push(dir.join("resources").join(exe_name));
+                    candidates.push(dir.join(exe_name));
+                    candidates.push(dir.join("mpv").join(exe_name));
+                }
+            }
+            for c in candidates {
+                if c.exists() {
+                    return Some(c.to_string_lossy().into_owned());
+                }
+            }
+            find_player_bin(
+                &["mpv", "mpv.exe"],
+                &[
+                    r"C:\Program Files\mpv\mpv.exe",
+                    r"C:\Program Files\mpv.net\mpvnet.exe",
+                    "/opt/homebrew/bin/mpv",
+                    "/usr/local/bin/mpv",
+                    "/usr/bin/mpv",
+                ],
+            )
+        })
+        .clone()
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tauri::command]
+fn has_embedded_player(app: tauri::AppHandle) -> bool {
+    if cfg!(windows) {
+        resolve_mpv(&app).is_some()
+    } else {
+        false
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+fn has_embedded_player(_app: tauri::AppHandle) -> bool {
+    false
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 fn open_native_player(
+    app: tauri::AppHandle,
     url: String,
     user_agent: Option<String>,
     referer: Option<String>,
     title: Option<String>,
-) -> Result<(), String> {
+    embedded: Option<bool>,
+    bounds: Option<PlayerBounds>,
+    slot: Option<String>,
+    muted: Option<bool>,
+) -> Result<String, String> {
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("http://")
         || lower.starts_with("https://")
@@ -720,15 +1045,65 @@ fn open_native_player(
         return Err("Only http, https, rtsp, and rtsps streams are supported.".into());
     }
 
+    let want_embed = embedded.unwrap_or(false);
+    let slot_key = slot.unwrap_or_else(|| "main".to_string());
+    let start_muted = muted.unwrap_or(false);
+    #[cfg(windows)]
+    if want_embed {
+        embedded_player::stop_slot(&app, &slot_key);
+    }
+
     // Try mpv first (minimal dark Rust-Player-style window + full FFmpeg HEVC/AC3/EAC3/DTS decoding)
-    let mpv_paths = [
-        r"C:\Program Files\mpv\mpv.exe",
-        r"C:\Program Files\mpv.net\mpvnet.exe",
-        "/opt/homebrew/bin/mpv",
-        "/usr/local/bin/mpv",
-        "/usr/bin/mpv",
-    ];
-    if let Some(bin) = find_player_bin(&["mpv", "mpv.exe"], &mpv_paths) {
+    if let Some(bin) = resolve_mpv(&app) {
+        #[cfg(windows)]
+        if want_embed {
+            let b = bounds.unwrap_or(PlayerBounds {
+                x: 0,
+                y: 0,
+                width: 960,
+                height: 540,
+            });
+            if let Ok(surface) = embedded_player::container(&app, &slot_key, &b) {
+                let id = surface.0 as usize;
+                let pipe = embedded_player::pipe_path(&slot_key);
+                let mut mpv = Command::new(&bin);
+                mpv.arg("--force-window=yes")
+                    .arg("--hwdec=auto")
+                    .arg("--background-color=#0a0a0a")
+                    .arg("--border=no")
+                    .arg("--osc=yes")
+                    .arg("--osd-bar=no")
+                    .arg("--osd-color=#ededed")
+                    .arg(
+                        "--script-opts=osc-layout=slimbox,osc-seekbarstyle=bar,osc-hidetimeout=2000",
+                    )
+                    .arg(format!("--input-ipc-server={pipe}"))
+                    .arg(format!("--wid=0x{id:x}"));
+                if start_muted {
+                    mpv.arg("--mute=yes");
+                }
+                if let Some(ua) = user_agent.as_deref().filter(|s| !s.is_empty()) {
+                    mpv.arg(format!("--user-agent={ua}"));
+                }
+                if let Some(r) = referer.as_deref().filter(|s| !s.is_empty()) {
+                    mpv.arg(format!("--referrer={r}"));
+                }
+                if let Some(t) = title.as_deref().filter(|s| !s.is_empty()) {
+                    mpv.arg(format!("--title=Rust Player — {t}"));
+                } else {
+                    mpv.arg("--title=Rust Player");
+                }
+                mpv.arg(&url);
+                if let Ok(child) = mpv.spawn() {
+                    embedded_player::start(app.clone(), slot_key.clone(), child, Some(pipe));
+                    return Ok("mpv-embedded".into());
+                }
+                embedded_player::stop_slot(&app, &slot_key);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = &slot_key;
+
         let mut mpv = Command::new(bin);
         mpv.arg("--force-window=immediate")
             .arg("--hwdec=auto")
@@ -750,7 +1125,7 @@ fn open_native_player(
         }
         mpv.arg(&url);
         if mpv.spawn().is_ok() {
-            return Ok(());
+            return Ok("mpv".into());
         }
     }
 
@@ -774,7 +1149,7 @@ fn open_native_player(
         }
         vlc.arg(&url);
         if vlc.spawn().is_ok() {
-            return Ok(());
+            return Ok("vlc".into());
         }
     }
 
@@ -788,9 +1163,69 @@ fn open_native_player(
     _user_agent: Option<String>,
     _referer: Option<String>,
     _title: Option<String>,
-) -> Result<(), String> {
+    _embedded: Option<bool>,
+    _slot: Option<String>,
+    _muted: Option<bool>,
+) -> Result<String, String> {
     Err("External mpv/VLC launch is desktop-only; mobile uses native ExoPlayer.".into())
 }
+
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), windows))]
+#[tauri::command]
+fn set_native_player_bounds(
+    app: tauri::AppHandle,
+    slot: Option<String>,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) {
+    embedded_player::update_bounds(
+        &app,
+        slot.as_deref().unwrap_or("main"),
+        &PlayerBounds {
+            x,
+            y,
+            width,
+            height,
+        },
+    );
+}
+
+#[cfg(not(all(not(any(target_os = "android", target_os = "ios")), windows)))]
+#[tauri::command]
+fn set_native_player_bounds(
+    _slot: Option<String>,
+    _x: i32,
+    _y: i32,
+    _width: i32,
+    _height: i32,
+) {
+}
+
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), windows))]
+#[tauri::command]
+fn stop_native_player(app: tauri::AppHandle, slot: Option<String>) {
+    match slot {
+        Some(slot) => embedded_player::stop_slot(&app, &slot),
+        None => embedded_player::stop(&app),
+    }
+}
+
+#[cfg(not(all(not(any(target_os = "android", target_os = "ios")), windows)))]
+#[tauri::command]
+fn stop_native_player(_slot: Option<String>) {}
+
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), windows))]
+#[tauri::command]
+fn set_native_player_muted(slot: Option<String>, muted: bool) {
+    embedded_player::set_muted(slot.as_deref().unwrap_or("main"), muted);
+}
+
+#[cfg(not(all(not(any(target_os = "android", target_os = "ios")), windows)))]
+#[tauri::command]
+fn set_native_player_muted(_slot: Option<String>, _muted: bool) {}
+
 
 #[tauri::command]
 fn app_version(app: tauri::AppHandle) -> String {
@@ -1080,19 +1515,42 @@ async fn start_stream_proxy(app: tauri::AppHandle) -> Result<u16, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             app_version,
             exit_app,
             has_ffmpeg,
+            has_embedded_player,
             start_stream_proxy,
             open_native_player,
+            set_native_player_bounds,
+            stop_native_player,
+            set_native_player_muted,
             http_request,
             stalker_request,
             check_xtream,
             parse_m3u,
             xmltv_programmes
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Rust Player");
+        .build(tauri::generate_context!())
+        .expect("error while building Rust Player");
+    app.run(|handle, event| {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        match event {
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::Destroyed,
+                ..
+            } if label == "main" => {
+                cleanup_native_player(handle);
+                handle.exit(0);
+            }
+            tauri::RunEvent::Exit => {
+                cleanup_native_player(handle);
+            }
+            _ => {}
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let _ = (handle, event);
+    });
 }

@@ -20,9 +20,8 @@
 
 Rust Player uses a **Rust (Tauri v2)** native shell with each platform's built-in WebView (`WebView2`, `WebKit`, `WebKitGTK`, `Android System WebView`) instead of bundling Electron/Chromium.
 
-- **Playback:** Browser MSE playback via `hls.js`, `mpegts.js`, and optional `dashjs` (`HLS`, `MPEG-TS`, `HTTP-FLV`, `MPEG-DASH`, and direct video). It does **not** bundle a custom Rust/FFmpeg decoder in the WebView.
-- **Desktop codec fallback:** On Windows, macOS, and Linux, the Rust backend exposes `open_native_player` to launch external **`mpv`** or **`vlc`** when a stream uses codecs the OS WebView cannot decode (such as HEVC/H.265, AC3/E-AC3, or DTS).
-- **Android / Fire TV:** Also includes a Media3 **ExoPlayer** activity supporting HLS, DASH, progressive streams, and RTSP.
+- **Playback (desktop):** Video and audio play through **mpv embedded directly inside the app window** (`--wid`), including HEVC/H.265, AC3/E-AC3, and DTS. The Windows installer bundles mpv, so no separate install is required; single-view and multi-view both use embedded mpv on Windows.
+- **Playback (mobile/TV):** Browser MSE playback via `hls.js`, `mpegts.js`, and optional `dashjs` (`HLS`, `MPEG-TS`, `HTTP-FLV`, `MPEG-DASH`, and direct video), plus a Media3 **ExoPlayer** activity on Android / Fire TV.
 
 ---
 
@@ -70,7 +69,7 @@ Desktop builds are currently unsigned, so Windows SmartScreen or macOS Gatekeepe
 
 ### Current Limitations
 
-- WebView playback depends on OS codec support (HEVC/H.265, AC3/E-AC3, DTS may require external `mpv`/`vlc` on desktop).
+- Windows desktop uses the bundled embedded mpv player. macOS/Linux desktop and mobile/TV builds still use WebView playback; HEVC/H.265, AC3/E-AC3, and DTS on macOS/Linux may require an installed `mpv` or `vlc`.
 - Desktop and Android builds are unsigned in public CI releases.
 - Credentials are stored locally in WebView storage; prefer `https://` provider URLs where supported.
 

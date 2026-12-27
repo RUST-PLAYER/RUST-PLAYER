@@ -28,6 +28,21 @@ jobs:
           Expand-Archive -Path "$env:TEMP\ffmpeg.zip" -DestinationPath "$env:TEMP\ffmpeg-ext" -Force
           $bin = Get-ChildItem -Path "$env:TEMP\ffmpeg-ext" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
           Copy-Item $bin.FullName "src-tauri/resources/ffmpeg.exe" -Force
+      - name: Bundle mpv for native embedded playback
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "src-tauri/resources" | Out-Null
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers @{ "User-Agent" = "rust-player-ci" }
+          $asset = $release.assets | Where-Object { $_.name -match '^mpv-x86_64-\d{8}-git-.*\.7z$' } | Select-Object -First 1
+          if (-not $asset) { throw "No mpv x86_64 archive found in latest release" }
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "$env:TEMP\mpv.7z"
+          $sevenZip = "C:\Program Files\7-Zip\7z.exe"
+          if (-not (Test-Path $sevenZip)) { $sevenZip = (Get-Command 7z -ErrorAction Stop).Source }
+          & $sevenZip x "$env:TEMP\mpv.7z" "-o$env:TEMP\mpv-ext" -y | Out-Null
+          if (-not (Test-Path "$env:TEMP\mpv-ext\mpv.exe")) { throw "mpv.exe missing from archive" }
+          Copy-Item "$env:TEMP\mpv-ext\mpv.exe" "src-tauri/resources/mpv.exe" -Force
+          if (Test-Path "$env:TEMP\mpv-ext\mpv.com") { Copy-Item "$env:TEMP\mpv-ext\mpv.com" "src-tauri/resources/mpv.com" -Force }
+          Get-ChildItem "$env:TEMP\mpv-ext" -Filter *.dll | Copy-Item -Destination "src-tauri/resources" -Force
       - run: npx --yes @tauri-apps/cli@2 build --bundles nsis,msi
       - uses: actions/upload-artifact@v7
         with:
