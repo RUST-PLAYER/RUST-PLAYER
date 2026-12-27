@@ -7,25 +7,26 @@
   const hlsConfig = {
     enableWorker: true,
     lowLatencyMode: false,
-    backBufferLength: 30,
-    maxBufferLength: 30,
-    maxMaxBufferLength: 60,
+    backBufferLength: 15,
+    maxBufferLength: 24,
+    maxMaxBufferLength: 48,
     liveSyncDurationCount: 3,
     maxLiveSyncPlaybackRate: 1,
+    abrEwmaDefaultEstimate: 8000000,
     capLevelToPlayerSize: true,
-    manifestLoadingMaxRetry: 1,
-    levelLoadingMaxRetry: 1,
-    fragLoadingMaxRetry: 2,
+    manifestLoadingMaxRetry: 2,
+    levelLoadingMaxRetry: 2,
+    fragLoadingMaxRetry: 3,
   };
   const tsConfig = {
     enableWorker: true,
     enableStashBuffer: true,
-    stashInitialSize: 1024 * 1024,
+    stashInitialSize: 2 * 1024 * 1024,
     lazyLoad: false,
     liveBufferLatencyChasing: false,
     autoCleanupSourceBuffer: true,
-    autoCleanupMaxBackwardDuration: 30,
-    autoCleanupMinBackwardDuration: 15,
+    autoCleanupMaxBackwardDuration: 25,
+    autoCleanupMinBackwardDuration: 12,
   };
   const validFormats = new Set(['hls', 'ts', 'flv', 'dash', 'direct']);
 
@@ -58,6 +59,8 @@
     let retryTimer = null;
     let stallTimer = null;
     let stableTimer = null;
+    let audioTimer = null;
+    let audioMissing = false;
     let lastTime = -1;
 
     function resolveUrl(fmt) {
@@ -69,7 +72,8 @@
       clearTimeout(retryTimer);
       clearTimeout(stallTimer);
       clearTimeout(stableTimer);
-      retryTimer = stallTimer = stableTimer = null;
+      clearTimeout(audioTimer);
+      retryTimer = stallTimer = stableTimer = audioTimer = null;
     }
 
     function release() {
@@ -133,6 +137,7 @@
       release();
       lastTime = -1;
       mediaRecovered = false;
+      audioMissing = false;
       const gen = generation;
       const isCurrent = () => !closed && !tearingDown && gen === generation;
       const rawUrl = urlFor(format);
@@ -178,6 +183,16 @@
           const mediaSource = { type, isLive: true, url: streamUrl };
           if (headers) mediaSource.headers = { ...headers };
           ts = tsLib.createPlayer(mediaSource, { ...tsConfig });
+          if (tsLib.Events.MEDIA_INFO) {
+            ts.on(tsLib.Events.MEDIA_INFO, (info) => {
+              if (!isCurrent()) return;
+              if (info && info.hasAudio === false) {
+                audioMissing = true;
+                status('No audio in WebView (AC3/EAC3) · try Open in mpv');
+                if (onCodecFallback) onCodecFallback(rawUrl, headers, format);
+              }
+            });
+          }
           ts.on(tsLib.Events.ERROR, () => {
             if (isCurrent()) failure();
           });
@@ -213,9 +228,22 @@
     function onPlaying() {
       if (closed || tearingDown) return;
       clearTimeout(stallTimer);
-      status(`Live · ${format.toUpperCase()}`);
+      if (!audioMissing) status(`Live · ${format.toUpperCase()}`);
       clearTimeout(stableTimer);
       stableTimer = setTimeout(() => { failures = 0; }, 30000);
+      clearTimeout(audioTimer);
+      if (!video.muted && onCodecFallback) {
+        const gen = generation;
+        audioTimer = setTimeout(() => {
+          if (closed || tearingDown || gen !== generation || video.paused || video.muted) return;
+          const decoded = video.webkitAudioDecodedByteCount;
+          if (typeof decoded === 'number' && decoded === 0 && video.currentTime > 2) {
+            audioMissing = true;
+            status('No audio in WebView (AC3/EAC3) · opening native viewer…');
+            onCodecFallback(urlFor(format), headers, format);
+          }
+        }, 4000);
+      }
     }
 
     function onTimeUpdate() {

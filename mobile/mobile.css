@@ -57,4 +57,4 @@ header input{width:clamp(80px,15vw,180px)}
 .tv #v{max-height:34vh}
 .tv .plw{height:100%;padding:clamp(18px,4vh,60px) 5vw}
 .tv .plr{width:min(1100px,100%)}
-.tv #multi-tools,.tv #multi-grid{display:none!important}
+.tv #multi-tools,.tv #multi-grid,.tv #quick-actions{display:none!important}

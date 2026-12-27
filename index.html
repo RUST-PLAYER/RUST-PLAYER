@@ -122,8 +122,13 @@ main{grid-template-columns:320px 1fr 320px}
 .mark{--mark-blue:var(--acc)}
 main{grid-template-columns:minmax(160px,1fr) minmax(0,3.2fr) minmax(160px,1fr)}
 #side{grid-column:2;grid-row:1;overflow:hidden;align-items:stretch}
-#v{flex:none;max-height:38vh;object-fit:contain}
+#v{flex:none;width:100%;max-height:40vh;object-fit:contain;background:#000}
 #nfo{flex:1;min-height:0;overflow:auto}
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-track{background:var(--bg)}
+::-webkit-scrollbar-thumb{background:#292929;border-radius:3px}
+::-webkit-scrollbar-thumb:hover{background:#4da3ff}
+.g.now{background:rgba(77,163,255,.07);border-radius:6px;padding:10px 8px}
 #cats,#list{padding:12px 12px 20px}
 #cats::before,#list.live::before{display:block;text-align:center;font-size:16px;font-weight:500;color:var(--text);padding:6px 0 14px;border-bottom:1px solid var(--line);margin-bottom:8px}
 #cats::before{content:"Categories"}
@@ -171,16 +176,27 @@ main{min-width:0;min-height:0}
 #side.pulse-expanded{position:fixed;inset:0;z-index:1000;width:100vw;height:100vh;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;outline:0;background:#000;display:block;overflow:hidden}
 #side.pulse-expanded #v{position:absolute;inset:0;display:block;width:100%;height:100%;max-width:none;max-height:none;min-height:0;margin:0;padding:0;border:0;outline:0;aspect-ratio:auto;object-fit:cover;background:#000}
 #side.pulse-expanded > :not(#v):not(#tv-fullscreen){display:none!important}
-#side.pulse-expanded #tv-fullscreen{position:absolute;right:16px;bottom:16px;z-index:1;margin:0;opacity:0;pointer-events:none;background:var(--sf);color:var(--text);transition:opacity .2s ease}
-#side.pulse-expanded.controls-visible #tv-fullscreen{opacity:1;pointer-events:auto}
-@keyframes pulse-screen-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-@keyframes pulse-list-in{from{opacity:0;transform:translateX(10px)}to{opacity:1;transform:none}}
-#pl:not(.hide),#home:not(.hide),#set:not(.hide),#app:not(.hide){animation:pulse-screen-in .22s cubic-bezier(.22,1,.36,1)}
-#list.list-enter{animation:pulse-list-in .2s cubic-bezier(.22,1,.36,1)}
-#cats button,.tab,.it,.pc,.ep{transition:background-color .15s ease,border-color .15s ease,color .15s ease,transform .15s ease}
+#side.pulse-expanded #tv-fullscreen{position:absolute;right:16px;bottom:16px;z-index:1;margin:0;opacity:0;pointer-events:none;background:var(--sf);color:var(--text);transition:opacity .25s cubic-bezier(.16,1,.3,1),transform .25s cubic-bezier(.16,1,.3,1);transform:translateY(6px)}
+#side.pulse-expanded.controls-visible #tv-fullscreen{opacity:1;pointer-events:auto;transform:none}
+@keyframes pulse-screen-in{from{opacity:0;transform:translateY(10px) scale(.99)}to{opacity:1;transform:none}}
+@keyframes pulse-list-in{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
+@keyframes pulse-card-in{from{opacity:0;transform:translateY(12px) scale(.96)}to{opacity:1;transform:none}}
+@keyframes pulse-epg-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+#pl:not(.hide),#home:not(.hide),#set:not(.hide),#app:not(.hide){animation:pulse-screen-in .28s cubic-bezier(.16,1,.3,1)}
+#list.list-enter{animation:pulse-list-in .24s cubic-bezier(.16,1,.3,1)}
+#modal:not(.hide) .card,#dlg:not(.hide) .card,.multi-tile{animation:pulse-card-in .24s cubic-bezier(.16,1,.3,1)}
+#epg .g{animation:pulse-epg-in .22s cubic-bezier(.16,1,.3,1) both}
+#epg .g:nth-child(2){animation-delay:30ms}#epg .g:nth-child(3){animation-delay:60ms}#epg .g:nth-child(4){animation-delay:90ms}#epg .g:nth-child(5){animation-delay:120ms}
+#cats button,.tab,.it,.pc,.ep,.idx button,.sgrid .tile,.tile-actions button,.multi-tile{transition:background-color .2s cubic-bezier(.16,1,.3,1),border-color .2s cubic-bezier(.16,1,.3,1),color .2s cubic-bezier(.16,1,.3,1),transform .2s cubic-bezier(.16,1,.3,1),box-shadow .2s cubic-bezier(.16,1,.3,1)}
+.idx button:hover,.idx button:focus-visible{transform:scale(1.03)}
+.pc:hover,.pc:focus-visible,.sgrid .tile:hover,.sgrid .tile:focus-visible{transform:translateY(-2px)}
+#list.live .it:hover,#list.live .it:focus-visible{transform:translateX(3px)}
+#list.poster .it:hover,#list.poster .it:focus-visible{transform:translateY(-3px)}
+#cats button:active,.it:active,.pc:active,.tile-actions button:active{transform:scale(.98)}
+#v{transition:opacity .25s ease}
 @media(prefers-reduced-motion:reduce){
-  #pl:not(.hide),#home:not(.hide),#set:not(.hide),#app:not(.hide),#list.list-enter{animation:none!important}
-  #cats button,.tab,.it,.pc,.ep,#side.pulse-expanded #tv-fullscreen{transition:none!important}
+  #pl:not(.hide),#home:not(.hide),#set:not(.hide),#app:not(.hide),#list.list-enter,#modal:not(.hide) .card,#dlg:not(.hide) .card,.multi-tile,#epg .g{animation:none!important}
+  #cats button,.tab,.it,.pc,.ep,.idx button,.sgrid .tile,.tile-actions button,.multi-tile,#side.pulse-expanded #tv-fullscreen,#v{transition:none!important;transform:none!important}
 }
 @media(max-height:550px){
   #home .hl .brand{gap:6px}
@@ -199,7 +215,7 @@ main{min-width:0;min-height:0}
 <section id="app" class="hide">
 <header><div class="hdr-l"><button type="button" id="hm" tabindex="-1" aria-label="Home"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><use href="#mark"/></svg></button></div><div class="tabs"><button class="tab on" data-t="live">Live TV</button><button class="tab" data-t="vod">Movies</button><button class="tab" data-t="series">Series</button></div><div class="hdr-r"><input id="q" placeholder="Search"><button data-go="home">Home</button></div></header>
 <main><nav id="cats"></nav><div id="list" class="live"></div>
-<aside id="side"><div class="multi-tools" id="multi-tools" hidden><button id="multi-toggle" type="button">Multi-view</button><label id="multi-size" hidden>Views <select id="multi-count"><option value="2">2</option><option value="4">4</option></select></label><span id="multi-help" hidden>Select a view, then choose a channel.</span></div><video id="v" controls></video><div id="play-status" role="status" hidden></div><div id="multi-grid" hidden></div><button id="tv-fullscreen" type="button" hidden>Full screen</button><div id="nfo"><div class="msg">Pick something to watch.</div></div></aside></main>
+<aside id="side"><div class="multi-tools" id="multi-tools" hidden><button id="multi-toggle" type="button">Multi-view</button><label id="multi-size" hidden>Views <select id="multi-count"><option value="2">2</option><option value="4">4</option></select></label><span id="multi-help" hidden>Select a view, then choose a channel.</span></div><video id="v" controls></video><div id="play-status" role="status" hidden></div><div class="tile-actions" id="quick-actions" hidden><button id="btn-mute" type="button">Mute</button><button id="btn-full" type="button">Full screen</button><button id="btn-mpv" type="button" hidden>Open in mpv</button></div><div id="multi-grid" hidden></div><button id="tv-fullscreen" type="button" hidden>Full screen</button><div id="nfo"><div class="msg">Pick something to watch.</div></div></aside></main>
 </section>
 <div id="catalog-load" hidden><div id="catalog-card"><h1>Loading your playlist</h1><p class="catalog-state">Downloading your provider’s catalog</p><div id="catalog-rows" role="status" aria-live="polite"></div><div class="row" id="catalog-buttons" hidden><button id="catalog-retry">Retry failed lists</button><button id="catalog-continue" class="pri">Continue</button></div></div></div>
 <div id="dlg" class="hide"></div>
@@ -568,7 +584,7 @@ function stop(){
  vodRun++;if(vodTimer!=null){clearTimeout(vodTimer);vodTimer=null}
  if(single){single.destroy();single=null}
  v.onplaying=v.onerror=v.onwaiting=null;v.pause();v.removeAttribute('src');v.load();
- $('#play-status').hidden=true;selectedLive=null;
+ $('#play-status').hidden=$('#quick-actions').hidden=true;selectedLive=null;
 }
 function info(o){$('#nfo').innerHTML=`<div class="ih">${o.img?`<img class="lg" src="${esc(o.img)}" onerror="this.remove()">`:''}<h3>${esc(o.title)}</h3></div><div class="d">${esc(o.desc||'')}</div>`}
 function playUrl(u,live,meta){
@@ -631,7 +647,7 @@ function liveInfo(x){
  $('#epg').insertAdjacentHTML('beforebegin','<h4 class="guide-title">Channel guide</h4>');
  guideFor=x.stream_id;guide(x);
 }
-let streamProxyPort=0;
+let streamProxyPort=0,hasBundledFfmpeg=false;
 function streamHeaders(){
  const h={};
  const ua=(localStorage.getItem('pulse_ua')||'').trim();
@@ -640,29 +656,46 @@ function streamHeaders(){
  if(ref)h['Referer']=ref;
  return Object.keys(h).length?h:null;
 }
-function buildProxyUrl(raw,headers){
- if(!streamProxyPort||!headers||!/^https?:\/\//i.test(raw))return raw;
+function buildProxyUrl(raw,headers,transcode=''){
+ if(!streamProxyPort||!/^https?:\/\//i.test(raw))return raw;
  const q=new URLSearchParams({url:raw});
- if(headers['User-Agent'])q.set('ua',headers['User-Agent']);
- if(headers['Referer'])q.set('ref',headers['Referer']);
+ if(headers?.['User-Agent'])q.set('ua',headers['User-Agent']);
+ if(headers?.['Referer'])q.set('ref',headers['Referer']);
+ if(transcode)q.set('transcode',transcode);
  return `http://127.0.0.1:${streamProxyPort}/stream?${q.toString()}`;
 }
 function tryNativeFallback(rawUrl,headers,title){
  const inv=tauriCore();
  if(!inv)return;
  inv('open_native_player',{url:rawUrl,userAgent:headers?.['User-Agent']||null,referer:headers?.['Referer']||null,title:title||null})
-  .then(()=>{const s=$('#play-status');if(s){s.hidden=false;s.textContent='Opened in native mpv/VLC player'}})
-  .catch(()=>{});
+  .then(()=>{v.pause();const s=$('#play-status');if(s){s.hidden=false;s.textContent='Playing in native Rust/mpv viewer'}})
+  .catch(err=>{const s=$('#play-status');if(s){s.hidden=false;s.textContent=String(err||'No WebView audio — install mpv or VLC')}});
 }
 function liveFormat(){const v=localStorage.getItem('pulse_fmt');return v==='ts'||v==='flv'?v:'hls'}
-function liveSession(video,x,status){
+function liveSession(video,x,status,forceAac=false){
  const headers=streamHeaders();
+ let switchedToAac=forceAac;
+ const onCodec=(raw,h)=>{
+  if(!switchedToAac&&streamProxyPort&&hasBundledFfmpeg&&video===v&&selectedLive===x){
+   switchedToAac=true;
+   if(single){single.destroy();single=null}
+   status('Transcoding audio (AC3 → AAC)…');
+   single=liveSession(video,x,status,true);
+   single.start();
+   return;
+  }
+  tryNativeFallback(raw,h,x.name);
+ };
  const opts={
   headers,
-  proxyUrl:streamProxyPort&&headers?buildProxyUrl:null,
-  onCodecFallback:(raw,h)=>tryNativeFallback(raw,h,x.name),
+  proxyUrl:forceAac?((raw,h)=>buildProxyUrl(raw,h,'aac')):(streamProxyPort&&headers?buildProxyUrl:null),
+  onCodecFallback:onCodec,
   onStatus:status
  };
+ if(forceAac){
+  const raw=x.direct_url||mediaUrl('live',x.stream_id,liveFormat()==='hls'?'m3u8':liveFormat()==='flv'?'flv':'ts');
+  return PulsePlayback.create(video,()=>raw,{...opts,format:'ts',fixedFormat:true});
+ }
  if(x.direct_url){
   const fmt=PulseFormats.detectStreamFormat(x.direct_url,liveFormat());
   return PulsePlayback.create(video,()=>x.direct_url,{...opts,format:fmt,fixedFormat:true});
@@ -673,9 +706,14 @@ function liveSession(video,x,status){
 function isTvUi(){return document.documentElement.classList.contains('tv') || /AFT[A-Z0-9]+|Android TV|GoogleTV|Fire TV|SmartTV|PulseTV/i.test(navigator.userAgent)}
 function playLive(x){
  stop();selectedLive=x;liveInfo(x);v.muted=false;if(!v.volume)v.volume=1;
- const s=$('#play-status');s.hidden=false;
+ const s=$('#play-status');s.hidden=$('#quick-actions').hidden=false;
+ $('#btn-mute').textContent='Mute';
+ $('#btn-mpv').hidden=!tauriCore()||isTvUi();
  single=liveSession(v,x,t=>{s.textContent=t});single.start();
 }
+$('#btn-mute').onclick=()=>{v.muted=!v.muted;$('#btn-mute').textContent=v.muted?'Unmute':'Mute'};
+$('#btn-full').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen();else v.requestFullscreen?.()};
+$('#btn-mpv').onclick=()=>{if(!selectedLive)return;const u=selectedLive.direct_url||mediaUrl('live',selectedLive.stream_id,liveFormat()==='hls'?'m3u8':liveFormat()==='flv'?'flv':'ts');tryNativeFallback(u,streamHeaders(),selectedLive.name)};
 function closeMulti(){
  if(!multi)return;
  for(const slot of multi.slots){slot.session?.destroy();slot.video.pause()}
@@ -775,6 +813,7 @@ $('#sgrid').onclick=e=>{const b=e.target.closest('[data-s]');if(!b)return;const 
 show('pl');checkSaved();
 if(tauriCore()){
  tauriCore()('app_version').then(v=>{VER=v}).catch(()=>{});
+ tauriCore()('has_ffmpeg').then(f=>{hasBundledFfmpeg=Boolean(f)}).catch(()=>{});
  tauriCore()('start_stream_proxy').then(p=>{streamProxyPort=p||0}).catch(()=>{});
 }else if(window.pulse){pulse.version().then(v=>VER=v).catch(()=>{})}
 </script>

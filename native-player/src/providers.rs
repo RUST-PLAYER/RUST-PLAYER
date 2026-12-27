@@ -242,36 +242,59 @@ fn cats_to_vec(map: HashMap<String, String>) -> Vec<Category> {
     v
 }
 
-/// Launches native mpv (preferred) or VLC with full FFmpeg decoding and custom HTTP headers.
+/// Launches native mpv (minimal dark Rust-Player-style window) or VLC with full FFmpeg decoding.
 pub fn launch_native_player(url: &str, title: &str, settings: &AppSettings) -> Result<&'static str, String> {
-    let mut mpv = Command::new("mpv");
-    mpv.arg("--force-window=immediate");
-    mpv.arg(format!("--title={title}"));
-    if !settings.user_agent.is_empty() {
-        mpv.arg(format!("--user-agent={}", settings.user_agent));
-    }
-    if !settings.referer.is_empty() {
-        mpv.arg(format!("--referrer={}", settings.referer));
-    }
-    mpv.arg(url);
-    if mpv.spawn().is_ok() {
-        return Ok("mpv");
+    let mpv_candidates = [
+        "mpv",
+        "mpv.exe",
+        r"C:\Program Files\mpv\mpv.exe",
+        "/opt/homebrew/bin/mpv",
+        "/usr/local/bin/mpv",
+    ];
+    for bin in mpv_candidates {
+        let mut mpv = Command::new(bin);
+        mpv.arg("--force-window=immediate")
+            .arg("--hwdec=auto")
+            .arg("--background-color=#0a0a0a")
+            .arg("--osd-bar=no")
+            .arg("--osd-color=#ededed")
+            .arg("--script-opts=osc-layout=slimbox,osc-seekbarstyle=bar,osc-hidetimeout=2000")
+            .arg(format!("--title=Rust Player — {title}"));
+        if !settings.user_agent.is_empty() {
+            mpv.arg(format!("--user-agent={}", settings.user_agent));
+        }
+        if !settings.referer.is_empty() {
+            mpv.arg(format!("--referrer={}", settings.referer));
+        }
+        mpv.arg(url);
+        if mpv.spawn().is_ok() {
+            return Ok("mpv");
+        }
     }
 
-    let mut vlc = Command::new("vlc");
-    vlc.arg(format!(":meta-title={title}"));
-    if !settings.user_agent.is_empty() {
-        vlc.arg(format!(":http-user-agent={}", settings.user_agent));
-    }
-    if !settings.referer.is_empty() {
-        vlc.arg(format!(":http-referrer={}", settings.referer));
-    }
-    vlc.arg(url);
-    if vlc.spawn().is_ok() {
-        return Ok("VLC");
+    let vlc_candidates = [
+        "vlc",
+        "vlc.exe",
+        r"C:\Program Files\VideoLAN\VLC\vlc.exe",
+        r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe",
+        "/Applications/VLC.app/Contents/MacOS/VLC",
+    ];
+    for bin in vlc_candidates {
+        let mut vlc = Command::new(bin);
+        vlc.arg(format!(":meta-title={title}"));
+        if !settings.user_agent.is_empty() {
+            vlc.arg(format!(":http-user-agent={}", settings.user_agent));
+        }
+        if !settings.referer.is_empty() {
+            vlc.arg(format!(":http-referrer={}", settings.referer));
+        }
+        vlc.arg(url);
+        if vlc.spawn().is_ok() {
+            return Ok("VLC");
+        }
     }
 
-    Err("No native player found. Install mpv or VLC for full HEVC/AC3/DTS playback.".into())
+    Err("Install mpv (winget install mpv) or VLC for full HEVC/AC3/DTS playback.".into())
 }
 
 pub fn is_adult_category(name: &str) -> bool {

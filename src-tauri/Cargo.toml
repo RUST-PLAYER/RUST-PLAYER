@@ -20,4 +20,4 @@ regex = "1"
 quick-xml = "0.37"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-tokio = { version = "1", features = ["net", "io-util"] }
+tokio = { version = "1", features = ["net", "io-util", "process"] }

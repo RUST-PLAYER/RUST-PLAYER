@@ -27,6 +27,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "resources": [
+      "resources/*"
+    ],
     "icon": [
       "../build/icon.png",
       "../build/icon.ico",
