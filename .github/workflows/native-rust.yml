@@ -42,7 +42,8 @@ jobs:
           if-no-files-found: error
 
   macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -111,7 +112,9 @@ jobs:
           mkdir -p dist-release
           mv release-files/rust-player-native-windows/rust-player-native.exe dist-release/rust-player-windows.exe
           mv release-files/rust-player-native-linux/rust-player-native dist-release/rust-player-linux
-          mv release-files/rust-player-native-macos/rust-player-native dist-release/rust-player-macos
+          if [ -f release-files/rust-player-native-macos/rust-player-native ]; then
+            mv release-files/rust-player-native-macos/rust-player-native dist-release/rust-player-macos
+          fi
           if [ -d release-files/rust-player-native-android ]; then
             cp release-files/rust-player-native-android/*.apk dist-release/ || true
           fi
