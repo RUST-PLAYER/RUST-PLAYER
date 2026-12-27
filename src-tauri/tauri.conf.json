@@ -31,13 +31,15 @@
       "resources/*"
     ],
     "icon": [
-      "../build/icon.png",
-      "../build/icon.ico",
-      "../build/icon-mac.png"
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
     ],
     "windows": {
       "nsis": {
-        "installerIcon": "../build/icon.ico",
+        "installerIcon": "icons/icon.ico",
         "sidebarImage": "../build/installer-sidebar.bmp",
         "headerImage": "../build/installer-header.bmp"
       }
