@@ -29,26 +29,6 @@ jobs:
             src-tauri/target/release/bundle/msi/*.msi
           if-no-files-found: error
 
-  macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-      - run: npm ci
-      - run: npx --yes @tauri-apps/cli@2 build --bundles dmg
-      - uses: actions/upload-artifact@v7
-        with:
-          name: rust-player-macos
-          path: src-tauri/target/release/bundle/dmg/*.dmg
-          if-no-files-found: error
-
   linux:
     runs-on: ubuntu-latest
     steps:
@@ -114,7 +94,7 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/tags/rust-v')
-    needs: [windows, macos, linux, android]
+    needs: [windows, linux, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
@@ -129,4 +109,27 @@ jobs:
           files: |
             release-files/**/*
             release-files/SHA256SUMS.txt
+          fail_on_unmatched_files: true
+
+  macos:
+    needs: publish
+    if: ${{ always() && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+      - run: npm ci
+      - run: npx --yes @tauri-apps/cli@2 build --bundles dmg
+      - uses: softprops/action-gh-release@v3
+        if: startsWith(github.ref, 'refs/tags/rust-v')
+        with:
+          files: src-tauri/target/release/bundle/dmg/*.dmg
           fail_on_unmatched_files: true
