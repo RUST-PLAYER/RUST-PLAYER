@@ -2,7 +2,8 @@ name: Release Native Rust IPTV Player
 on:
   workflow_dispatch:
   push:
-    tags: ['native-v*']
+    branches: [ 'RUST-PLAYER', 'main' ]
+    tags: ['native-v*', 'v*']
 permissions:
   contents: write
 
