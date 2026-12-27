@@ -4,8 +4,8 @@
   "version": "1.7.8",
   "identifier": "com.pulse.rustplayer",
   "build": {
-    "beforeBuildCommand": "npm run build:mobile",
-    "frontendDist": "../www"
+    "beforeBuildCommand": "node scripts/build-tauri.js",
+    "frontendDist": "../tauri-dist"
   },
   "app": {
     "windows": [
