@@ -44,13 +44,13 @@ impl RustPlayerApp {
         visuals.window_fill = PANEL;
         visuals.extreme_bg_color = PANEL;
         visuals.widgets.noninteractive.bg_fill = BG;
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
         visuals.widgets.inactive.bg_fill = PANEL;
-        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACC);
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACC);
         visuals.widgets.active.bg_fill = ACC;
         visuals.selection.bg_fill = Color32::from_rgb(23, 40, 58);
-        visuals.selection.stroke = Stroke::new(1.0, ACC);
+        visuals.selection.stroke = Stroke::new(1.0_f32, ACC);
         cc.egui_ctx.set_visuals(visuals);
 
         let saved = storage::load();

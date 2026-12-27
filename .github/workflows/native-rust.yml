@@ -76,7 +76,18 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" "ndk;27.0.12077973" "platforms;android-35" "build-tools;35.0.0"
           cargo install cargo-apk --locked
+      - name: Generate release keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore native-player/release.keystore \
+            -alias rustplayer \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass rustplayer123 -keypass rustplayer123 \
+            -dname "CN=Rust Player, OU=Release, O=Pulse, L=Local, S=Local, C=US"
       - name: Build native Android APK
+        env:
+          CARGO_APK_RELEASE_KEYSTORE: ${{ github.workspace }}/native-player/release.keystore
+          CARGO_APK_RELEASE_KEYSTORE_PASSWORD: rustplayer123
         run: |
           export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.0.12077973"
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
