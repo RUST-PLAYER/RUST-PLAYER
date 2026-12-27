@@ -16,6 +16,7 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 url = "2"
 
 [target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.29", features = ["android-native-activity"] }
 android-activity = { version = "0.6", features = ["native-activity"] }
 winit = { version = "0.30", features = ["android-native-activity"] }
 
