@@ -212,7 +212,7 @@ impl RustPlayerApp {
 
             egui::Frame::none()
                 .fill(PANEL)
-                .stroke(Stroke::new(1.0, LINE))
+                .stroke(Stroke::new(1.0_f32, LINE))
                 .inner_margin(20.0)
                 .rounding(8.0)
                 .show(ui, |ui| {
