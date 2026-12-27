@@ -1,0 +1,15 @@
+[package]
+name = "rust-player"
+version = "1.7.8"
+description = "Rust Player - Xtream Codes, M3U and Stalker IPTV player"
+edition = "2021"
+
+[lib]
+name = "rust_player_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }

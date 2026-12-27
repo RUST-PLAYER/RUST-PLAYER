@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Rust Player",
+  "version": "1.7.8",
+  "identifier": "com.pulse.rustplayer",
+  "build": {
+    "beforeBuildCommand": "npm run build:mobile",
+    "frontendDist": "../www"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Rust Player",
+        "width": 1280,
+        "height": 780,
+        "minWidth": 900,
+        "minHeight": 560,
+        "maximized": true,
+        "backgroundColor": "#0a0a0a"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "../build/icon.png",
+      "../build/icon.ico",
+      "../build/icon-mac.png"
+    ]
+  }
+}
