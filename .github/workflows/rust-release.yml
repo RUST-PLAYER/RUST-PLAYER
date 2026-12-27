@@ -94,9 +94,8 @@ jobs:
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           export NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
-          cargo build --release --manifest-path native-player/Cargo.toml --target aarch64-linux-android
-          cargo build --release --manifest-path native-player/Cargo.toml --target armv7-linux-androideabi
-          cargo build --release --manifest-path native-player/Cargo.toml --target x86_64-linux-android
+          cargo install cargo-ndk
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --manifest-path native-player/Cargo.toml build --release
           mkdir -p dist
           cp native-player/target/aarch64-linux-android/release/librust_player_native.so dist/rust-player-android-aarch64.so
           cp native-player/target/armv7-linux-androideabi/release/librust_player_native.so dist/rust-player-android-armv7.so
