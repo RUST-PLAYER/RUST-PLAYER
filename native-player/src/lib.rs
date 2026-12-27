@@ -1,4 +1,7 @@
+pub mod gl_loader;
 pub mod models;
+pub mod mpv_sys;
+pub mod player;
 pub mod providers;
 pub mod storage;
 pub mod ui;
