@@ -42,6 +42,8 @@ jobs:
           if-no-files-found: error
 
   macos:
+    needs: publish
+    if: ${{ always() && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
     runs-on: macos-15-intel
     continue-on-error: true
     steps:
@@ -51,11 +53,16 @@ jobs:
         with:
           workspaces: './native-player -> target'
       - run: cargo build --release --manifest-path native-player/Cargo.toml
-      - uses: actions/upload-artifact@v7
+      - name: Attach macOS build to release
+        if: startsWith(github.ref, 'refs/tags/native-v')
+        run: |
+          mkdir -p dist-release
+          cp native-player/target/release/rust-player-native dist-release/rust-player-macos
+      - uses: softprops/action-gh-release@v3
+        if: startsWith(github.ref, 'refs/tags/native-v')
         with:
-          name: rust-player-native-macos
-          path: native-player/target/release/rust-player-native
-          if-no-files-found: error
+          files: dist-release/rust-player-macos
+          fail_on_unmatched_files: true
 
   android:
     runs-on: ubuntu-latest
@@ -101,7 +108,7 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/tags/native-v')
-    needs: [windows, linux, macos, android]
+    needs: [windows, linux, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
