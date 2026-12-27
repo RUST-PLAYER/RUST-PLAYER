@@ -35,8 +35,8 @@
     "windows": {
       "nsis": {
         "installerIcon": "../build/icon.ico",
-        "installerSidebar": "../build/installer-sidebar.bmp",
-        "installerHeader": "../build/installer-header.bmp"
+        "sidebarImage": "../build/installer-sidebar.bmp",
+        "headerImage": "../build/installer-header.bmp"
       }
     }
   }
