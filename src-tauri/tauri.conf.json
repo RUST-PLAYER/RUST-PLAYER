@@ -8,6 +8,7 @@
     "frontendDist": "../tauri-dist"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
         "title": "Rust Player",

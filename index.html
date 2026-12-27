@@ -221,6 +221,7 @@ main{min-width:0;min-height:0}
 <script src="playlist-formats.js"></script>
 <script>
 const $=s=>document.querySelector(s), v=$('#v');
+const tauriCore=()=>globalThis.__TAURI__?.core?.invoke;
 const store={get:()=>JSON.parse(localStorage.getItem('pulse_accts')||'[]'),set:a=>localStorage.setItem('pulse_accts',JSON.stringify(a))};
 let A=null,base='',tab='live',cache={},cat='all',query='',items=[],shown=0,exp='';
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -328,6 +329,8 @@ $('#go').onclick=()=>{
 async function request(url, type='json', fresh=false){
  const catalog=/[?&]action=get_(live_(categories|streams)|vod_(categories|streams)|series_categories|series)(?:&|$)/.test(url);
  const timeout=type==='text'?60000:catalog?120000:20000;
+ const invoke=tauriCore();
+ if(invoke)return invoke('http_request',{url,responseType:type,timeoutMs:timeout,fresh});
  const http=window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.CapacitorHttp;
  if(http){const r=await http.get({url, responseType:type, connectTimeout:15000, readTimeout:timeout,...(fresh?{headers:{'Cache-Control':'no-cache, no-store','Pragma':'no-cache'}}:{})});
   if(r.status<200||r.status>=300)throw new Error('Server returned '+r.status);
@@ -342,6 +345,8 @@ async function stalkerApi(portalUrl,mac,token,params){
  const ep=root+'/portal.php?'+params+'&JsHttpRequest=1-xml';
  const headers={'Cookie':'mac='+encodeURIComponent(mac),'X-User-Agent':'Model: MAG250; Link: WiFi'};
  if(token)headers['Authorization']='Bearer '+token;
+ const invoke=tauriCore();
+ if(invoke)return invoke('stalker_request',{portalUrl,mac,token:token||'',params});
  const http=window.Capacitor?.isNativePlatform?.()&&window.Capacitor?.Plugins?.CapacitorHttp;
  if(http){const r=await http.get({url:ep,headers,responseType:'json',connectTimeout:15000,readTimeout:30000});
   if(r.status<200||r.status>=300)throw new Error('Portal returned '+r.status);
@@ -359,7 +364,7 @@ function checkSaved(){
     if(t==='m3u-file'){if(run===healthRun)health[i]={state:'ok',text:'Local playlist ready'}}
     else if(t==='m3u'){const txt=await request(item.url,'text',true);if(!txt||!/#EXTM3U|#EXTINF|https?:\/\//i.test(txt))throw new Error('Invalid M3U playlist.');if(run===healthRun)health[i]={state:'ok',text:'M3U playlist reachable'}}
     else if(t==='stalker'){const j=await stalkerApi(item.url,item.mac,'','type=stb&action=handshake&token=');if(!j?.js?.token)throw new Error('Portal handshake failed.');if(run===healthRun)health[i]={state:'ok',text:'Stalker portal verified'}}
-    else{await PulsePlaylist.check(item,u=>request(u,'json',true));if(run===healthRun)health[i]={state:'ok',text:'Server and login verified'}}
+    else{if(tauriCore())await tauriCore()('check_xtream',{url:item.url,user:item.user,pass:item.pass});else await PulsePlaylist.check(item,u=>request(u,'json',true));if(run===healthRun)health[i]={state:'ok',text:'Server and login verified'}}
    }
    catch(e){if(run===healthRun)health[i]={state:'error',text:e.message}}
    if(run===healthRun)paintHealth();
@@ -376,7 +381,7 @@ async function connect(a){
   cache={};xmlCache.clear();unl=false;Object.keys(np).forEach(k=>delete np[k]);
   if(t==='m3u'||t==='m3u-file'){
    const text=t==='m3u-file'?a.m3uContent:await request(a.url,'text',true);
-   const parsed=PulseFormats.parseM3U(text);
+   const parsed=tauriCore()?await tauriCore()('parse_m3u',{text}):PulseFormats.parseM3U(text);
    if(!parsed.live.list.length&&!parsed.vod.list.length&&!parsed.series.list.length)throw new Error('No playable entries found in this M3U playlist.');
    const entry={type:t,name:a.name||a.url,url:a.url,guideUrl:a.guideUrl||parsed.guideUrl||'',...(t==='m3u-file'?{m3uContent:a.m3uContent}:{})};
    if(a.save){const l=store.get().filter(x=>acctKey(x)!==acctKey(entry));l.unshift(entry);store.set(l)}
@@ -403,7 +408,7 @@ async function connect(a){
    $('#hname').textContent=entry.name;$('#m-exp').textContent='N/A';$('#m-con').textContent='MAC';$('#m-st').textContent='Active';
    closePlaylistForm();checkSaved();show('home');
   }else{
-   const {url:u,userInfo:ui}=await PulsePlaylist.check(a,u=>request(u,'json',true));
+   const {url:u,userInfo:ui}=tauriCore()?await tauriCore()('check_xtream',{url:a.url,user:a.user,pass:a.pass}):await PulsePlaylist.check(a,u=>request(u,'json',true));
    if(a.save){const l=store.get().filter(x=>!(x.url===u&&x.user===a.user&&acctType(x)==='xtream'));l.unshift({type:'xtream',name:a.name||u,url:u,user:a.user,pass:a.pass});store.set(l)}
    A={...a,type:'xtream',url:u};base=u;const ex=ui.exp_date;exp=ex&&ex!=='null'?new Date(ex*1000).toLocaleDateString():'No expiry';
    $('#hname').textContent=a.name||u;$('#m-exp').textContent=exp;$('#m-con').textContent=(ui.active_cons??0)+' / '+(ui.max_connections??'-');$('#m-st').textContent=ui.status||'Active';
@@ -595,6 +600,8 @@ function pump(){while(run<3&&nq.length){const el=nq.shift(),x=el.isConnected&&it
  fetchNow(x).then(t=>{const s=el.querySelector('.np');if(s&&t)s.textContent=t}).finally(()=>{run--;pump()})}}
 const xmlCache=new Map();
 async function xmlProgrammes(url,x,n){
+ const invoke=tauriCore();
+ if(invoke)return invoke('xmltv_programmes',{url,channel:x.epg_channel_id||'',name:x.name||'',now:n});
  if(!xmlCache.has(url))xmlCache.set(url,request(url,'text').then(PulseGuide.parseXml).catch(e=>{xmlCache.delete(url);throw e}));
  const xml=await xmlCache.get(url);
  return PulseGuide.current(PulseGuide.normalize(PulseGuide.xmltv(xml,x.epg_channel_id,x.name)),n)

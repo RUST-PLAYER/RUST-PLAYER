@@ -2,6 +2,8 @@ node_modules/
 dist/
 www/
 tauri-dist/
+src-tauri/target/
+src-tauri/gen/
 *.jks
 *.keystore
 *.p12
