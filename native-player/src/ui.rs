@@ -1,4 +1,4 @@
-use crate::models::{AppSettings, Category, EpgEntry, LiveFormat, LoginType, Playlist, Screen, StreamItem, Tab};
+use crate::models::{Category, EpgEntry, LiveFormat, LoginType, Playlist, Screen, StreamItem, Tab};
 use crate::providers;
 use crate::storage::{self, SavedState};
 use eframe::egui::{self, Color32, RichText, Stroke};

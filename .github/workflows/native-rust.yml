@@ -91,7 +91,7 @@ jobs:
         run: |
           export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.0.12077973"
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
-          cargo apk build --release --manifest-path native-player/Cargo.toml
+          cargo apk build --release --lib --manifest-path native-player/Cargo.toml
       - uses: actions/upload-artifact@v7
         with:
           name: rust-player-native-android
