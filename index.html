@@ -437,7 +437,7 @@ async function connect(a){
    $('#hname').textContent=a.name||u;$('#m-exp').textContent=exp;$('#m-con').textContent=(ui.active_cons??0)+' / '+(ui.max_connections??'-');$('#m-st').textContent=ui.status||'Active';
    closePlaylistForm();await loadCatalog();checkSaved();show('home');
   }
- }catch(e){$('#err').textContent=e.message;if($('#modal').classList.contains('hide')){
+ }catch(e){$('#catalog-load').hidden=true;$('#err').textContent=e.message;if($('#modal').classList.contains('hide')){
   const i=store.get().findIndex(x=>acctKey(x)===acctKey(a));
   if(i>=0){health[i]={state:'error',text:e.message};paintHealth()}
  }}
@@ -446,6 +446,7 @@ async function connect(a){
 const K={live:['get_live_categories','get_live_streams'],vod:['get_vod_categories','get_vod_streams'],series:['get_series_categories','get_series']};
 const catalogTypes=[['live','Channels'],['vod','Movies'],['series','Series']];
 const nextFrame=()=>new Promise(resolve=>setTimeout(resolve,0));
+function isTvUi(){return document.documentElement.classList.contains('tv')||/AFT[A-Z0-9]+|Android TV|GoogleTV|Fire TV|SmartTV|PulseTV/i.test(navigator.userAgent)}
 function catalogState(t,message,done=false,total=0,count=0){
  const row=$('#catalog-row-'+t);if(!row)return;
  row.querySelector('.catalog-state').textContent=message;

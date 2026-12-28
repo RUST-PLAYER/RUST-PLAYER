@@ -1412,6 +1412,15 @@ fn native_player_command(
     Ok(())
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[tauri::command]
+fn native_player_command(
+    _slot: Option<String>,
+    _command: Vec<serde_json::Value>,
+) -> Result<(), String> {
+    Ok(())
+}
+
 #[tauri::command]
 fn app_version(app: tauri::AppHandle) -> String {
     app.package_info().version.to_string()
