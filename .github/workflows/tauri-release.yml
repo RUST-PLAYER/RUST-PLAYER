@@ -80,6 +80,8 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
       - run: npm ci
+      - name: Install FFmpeg build dependencies
+        run: brew install nasm
       - name: Build FFmpeg from source (static)
         run: |
           prefix=$(bash scripts/build-ffmpeg.sh)
