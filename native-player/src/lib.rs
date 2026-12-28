@@ -7,7 +7,7 @@ pub mod player;
 #[no_mangle]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     use jni::{
-        objects::{JObject, JString, JValue},
+        objects::{GlobalRef, JObject, JString, JValue},
         JavaVM,
     };
     use winit::platform::android::EventLoopBuilderExtAndroid;
@@ -45,6 +45,31 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         .unwrap_or(false)
     }
 
+    fn report_status(vm: &JavaVM, activity: &GlobalRef, session: &str, status: &str, detail: &str) {
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return;
+        };
+        let result = env.with_local_frame(8, |env| -> jni::errors::Result<()> {
+            let session = env.new_string(session)?;
+            let status = env.new_string(status)?;
+            let detail = env.new_string(detail)?;
+            env.call_method(
+                activity.as_obj(),
+                "reportStatus",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                &[
+                    JValue::Object(&session),
+                    JValue::Object(&status),
+                    JValue::Object(&detail),
+                ],
+            )?;
+            Ok(())
+        });
+        if result.is_err() && env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+    }
+
     // Must happen before mpv starts. The library handle is intentionally kept.
     unsafe {
         type SetJavaVm = unsafe extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void) -> i32;
@@ -56,26 +81,70 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         }
     }
 
-    let request = (|| {
-        let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }.ok()?;
-        let mut env = vm.attach_current_thread().ok()?;
+    let Ok(vm) = (unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }) else {
+        return;
+    };
+
+    let (request, session, activity_global) = {
+        let Ok(mut env) = vm.attach_current_thread() else {
+            return;
+        };
         let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+        let Ok(activity_global) = env.new_global_ref(&activity) else {
+            return;
+        };
+
         let intent = env
             .call_method(&activity, "getIntent", "()Landroid/content/Intent;", &[])
-            .ok()?
-            .l()
-            .ok()?;
-        let url = string_extra(&mut env, &intent, "rust_player.url")?;
-        Some(player::LoadRequest {
-            url,
-            title: string_extra(&mut env, &intent, "rust_player.title").unwrap_or_default(),
-            user_agent: string_extra(&mut env, &intent, "rust_player.user_agent")
-                .unwrap_or_default(),
-            referer: string_extra(&mut env, &intent, "rust_player.referer").unwrap_or_default(),
-            muted: bool_extra(&mut env, &intent, "rust_player.muted"),
-            is_live: bool_extra(&mut env, &intent, "rust_player.is_live"),
-        })
-    })();
+            .ok()
+            .and_then(|value| value.l().ok());
+        let (request, session) = match intent {
+            Some(intent) => {
+                let session =
+                    string_extra(&mut env, &intent, "rust_player.session").unwrap_or_default();
+                let request = string_extra(&mut env, &intent, "rust_player.url").map(|url| {
+                    player::LoadRequest {
+                        url,
+                        title: string_extra(&mut env, &intent, "rust_player.title")
+                            .unwrap_or_default(),
+                        user_agent: string_extra(&mut env, &intent, "rust_player.user_agent")
+                            .unwrap_or_default(),
+                        referer: string_extra(&mut env, &intent, "rust_player.referer")
+                            .unwrap_or_default(),
+                        muted: bool_extra(&mut env, &intent, "rust_player.muted"),
+                        is_live: bool_extra(&mut env, &intent, "rust_player.is_live"),
+                    }
+                });
+                drop(intent);
+                (request, session)
+            }
+            None => (None, String::new()),
+        };
+        let _ = env.delete_local_ref(activity);
+        (request, session, activity_global)
+    };
+
+    if request.is_none() {
+        report_status(
+            &vm,
+            &activity_global,
+            &session,
+            "error",
+            "No stream URL provided",
+        );
+        if let Ok(mut env) = vm.attach_current_thread() {
+            let _ = env.call_method(activity_global.as_obj(), "finish", "()V", &[]);
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+        }
+        return;
+    }
+
+    let session_for_report = session.clone();
+    let reporter: mobile_window::StatusReporter = Box::new(move |status, detail| {
+        report_status(&vm, &activity_global, &session_for_report, status, detail);
+    });
 
     let options = eframe::NativeOptions {
         event_loop_builder: Some(Box::new(move |builder| {
@@ -83,21 +152,14 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         })),
         ..Default::default()
     };
-    let _ = if let Some(request) = request {
-        eframe::run_native(
-            "Rust Player",
-            options,
-            Box::new(move |_| Ok(Box::new(mobile_window::MobileMpvWindow::new(request)))),
-        )
-    } else {
-        eframe::run_native(
-            "Rust Player",
-            options,
-            Box::new(|_| {
-                Err(Box::<dyn std::error::Error + Send + Sync>::from(
-                    "No stream URL provided",
-                ))
-            }),
-        )
-    };
+    let request = request.expect("request checked above");
+    let _ = eframe::run_native(
+        "Rust Player",
+        options,
+        Box::new(move |_| {
+            Ok(Box::new(mobile_window::MobileMpvWindow::new(
+                request, reporter,
+            )))
+        }),
+    );
 }

@@ -242,6 +242,7 @@ body.native-mpv #quick-actions{display:flex!important}
 <script src="guide.js"></script>
 <script src="playlist-check.js"></script>
 <script src="playlist-formats.js"></script>
+<script src="native-player-state.js"></script>
 <script>
 const $=s=>document.querySelector(s), v=$('#v');
 const tauriCore=()=>globalThis.__TAURI__?.core?.invoke;
@@ -644,12 +645,20 @@ function streamHeaders(){
  return Object.keys(h).length?h:null;
 }
 let playerOs='';
-let nativePlayers=new Map(),nativeRuns=new Map(),nativeSyncRaf=0,nativeEventsBound=false;
+let nativePlayers=new Map(),nativeRuns=new Map(),pendingNativeStatus=new Map(),nativeSyncRaf=0,nativeEventsBound=false;
 function bumpNativeRun(slot){const n=(nativeRuns.get(slot)||0)+1;nativeRuns.set(slot,n);return n}
 function stopNativeSlot(slot='main'){
  bumpNativeRun(slot);
  const st=nativePlayers.get(slot);
- if(st){nativePlayers.delete(slot);if(slot==='main')document.body.classList.remove('native-mpv')}
+ if(st){
+  nativePlayers.delete(slot);
+  if(st.session)pendingNativeStatus.delete(st.session);
+ }
+ if(slot==='main'){
+  document.body.classList.remove('native-mpv');
+  $('#tv-fullscreen').hidden=true;$('#quick-actions').hidden=true;
+  const s=$('#play-status');if(s){s.hidden=true;s.textContent=''}
+ }else if(st?.statusEl)st.statusEl.textContent='';
  const inv=tauriCore();
  if(inv)inv('stop_native_player',{slot}).catch(()=>{});
 }
@@ -672,19 +681,55 @@ function nativeSync(){
  if(nativePlayers.size)nativeSyncRaf=requestAnimationFrame(nativeSync);
 }
 function scheduleNativeSync(){if(!nativeSyncRaf&&nativePlayers.size)nativeSyncRaf=requestAnimationFrame(nativeSync)}
-function onNativeClosed(ev){
- const slot=String(ev?.payload||'main');
+function cleanupNativeClosed(slot){
+ const st=nativePlayers.get(slot);
  nativePlayers.delete(slot);
+ if(st?.session)pendingNativeStatus.delete(st.session);
  if(slot==='main'){
   document.body.classList.remove('native-mpv');
   $('#tv-fullscreen').hidden=true;$('#quick-actions').hidden=true;
   selectedLive=null;
   const s=$('#play-status');if(s){s.hidden=false;s.textContent='Native player closed'}
-  $('#quick-actions').hidden=true;
- }else if(multi){
-  const s=multi.slots[Number(slot)];
-  if(s)s.status.textContent='Player closed';
+ }else{
+  const s=st?.statusEl||multi?.slots?.[Number(slot)]?.status;
+  if(s)s.textContent='Player closed';
  }
+}
+function applyNativeStatus(payload){
+ const slot=String(payload?.slot||'main');
+ const entry=nativePlayers.get(slot);
+ if(!PulseNativePlayerState.shouldAcceptStatus(entry,payload))return false;
+ const update=PulseNativePlayerState.statusUpdate(payload?.status,payload?.detail);
+ if(update.kind==='unknown')return false;
+ entry.status=update.kind;
+ if(slot==='main'){
+  const s=$('#play-status');if(s){s.hidden=false;s.textContent=update.text}
+  if(update.kind==='playing'&&entry.controls){
+   $('#tv-fullscreen').hidden=false;$('#quick-actions').hidden=false;
+  }
+ }else if(entry.statusEl)entry.statusEl.textContent=update.text;
+ else if(multi?.slots?.[Number(slot)])multi.slots[Number(slot)].status.textContent=update.text;
+ if(update.clear)cleanupNativeClosed(slot);
+ return true;
+}
+function onNativeStatus(ev){
+ const payload=ev?.payload||{};
+ const slot=String(payload.slot||'main');
+ const session=payload.session?String(payload.session):'';
+ if(!nativePlayers.has(slot)){
+  if(session){
+   pendingNativeStatus.set(session,payload);
+   if(pendingNativeStatus.size>8)pendingNativeStatus.delete(pendingNativeStatus.keys().next().value);
+  }
+  return;
+ }
+ applyNativeStatus(payload);
+}
+function onNativeClosed(ev){
+ const payload=ev?.payload;
+ const slot=String(payload&&typeof payload==='object'?(payload.slot||'main'):(payload||'main'));
+ if(!nativePlayers.has(slot))return;
+ cleanupNativeClosed(slot);
 }
 function bindNativeEvents(){
  if(nativeEventsBound)return;
@@ -692,32 +737,37 @@ function bindNativeEvents(){
  if(!listen)return;
  nativeEventsBound=true;
  listen('native-player-closed',onNativeClosed).catch(()=>{});
+ listen('native-player-status',onNativeStatus).catch(()=>{});
 }
 async function startNativePlayback(url,headers,title,opts={}){
  const inv=tauriCore();
  const slot=opts.slot||'main',el=opts.el||v,main=slot==='main';
  stopNativeSlot(slot);
  const run=bumpNativeRun(slot);
- const setStatus=m=>{
-  if(main){const s=$('#play-status');if(s){s.hidden=false;s.textContent=m}$('#quick-actions').hidden=true}
+ const setStatus=(m,showControls=false)=>{
+  if(main){const s=$('#play-status');if(s){s.hidden=false;s.textContent=m}if(!showControls)$('#quick-actions').hidden=true}
   else if(opts.statusEl)opts.statusEl.textContent=m;
  };
  if(!inv){setStatus('Playback needs the Rust Player app.');return false}
  setStatus('Starting native player…');
  const b=boundsOf(el);
  try{
-  const mode=await inv('open_native_player',{url,userAgent:headers?.['User-Agent']||null,referer:headers?.['Referer']||null,title:title||null,embedded:true,bounds:b,slot,muted:Boolean(opts.muted),isLive:opts.isLive!==false});
+  const launch=PulseNativePlayerState.launch(await inv('open_native_player',{url,userAgent:headers?.['User-Agent']||null,referer:headers?.['Referer']||null,title:title||null,embedded:true,bounds:b,slot,muted:Boolean(opts.muted),isLive:opts.isLive!==false}));
   if(nativeRuns.get(slot)!==run){inv('stop_native_player',{slot}).catch(()=>{});return true}
-  if(mode==='mpv-embedded'){
-   nativePlayers.set(slot,{el,last:`${b.x},${b.y},${b.width},${b.height}`});
-   if(main){document.body.classList.add('native-mpv');setStatus('Playing · native mpv');$('#tv-fullscreen').hidden=false;$('#quick-actions').hidden=false}
-   else setStatus('');
-   scheduleNativeSync();
-   return true;
+  if(!launch.recognized){setStatus('Unsupported native player mode.');return true}
+  nativePlayers.set(slot,{el,last:`${b.x},${b.y},${b.width},${b.height}`,slot,mode:launch.mode,embedded:launch.embedded,controls:launch.controls,session:launch.session,statusEl:opts.statusEl||null,status:'starting'});
+  setStatus(launch.initialStatus,launch.controls);
+  if(main){
+   document.body.classList.add('native-mpv');
+   $('#tv-fullscreen').hidden=!launch.embedded;
+   $('#quick-actions').hidden=!launch.controls;
   }
-  if(main&&mode==='mpv-window')document.body.classList.add('native-mpv');
-  setStatus('Playing in native mpv window');
-  if(main)$('#quick-actions').hidden=true;
+  if(launch.embedded)scheduleNativeSync();
+  if(launch.session&&pendingNativeStatus.has(launch.session)){
+   const queued=pendingNativeStatus.get(launch.session);
+   pendingNativeStatus.delete(launch.session);
+   applyNativeStatus(queued);
+  }
   return true;
  }catch(err){
   if(nativeRuns.get(slot)!==run)return true;

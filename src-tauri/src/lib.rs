@@ -719,6 +719,14 @@ struct PlayerBounds {
     height: i32,
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+struct NativePlayerLaunch {
+    mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+    slot: String,
+}
+
 #[cfg(all(not(any(target_os = "android", target_os = "ios")), windows))]
 mod embedded_player {
     use super::PlayerBounds;
@@ -1145,14 +1153,51 @@ fn has_embedded_player(app: tauri::AppHandle) -> bool {
 struct AndroidMpvState(tauri::plugin::PluginHandle<tauri::Wry>);
 
 #[cfg(target_os = "android")]
+static ANDROID_APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+#[cfg(target_os = "android")]
 fn android_mpv_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("mpv")
         .setup(|app, api| {
+            let _ = ANDROID_APP_HANDLE.set(app.handle().clone());
             let handle = api.register_android_plugin("com.pulse.rustplayer", "MpvPlugin")?;
             app.manage(AndroidMpvState(handle));
             Ok(())
         })
         .build()
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_pulse_rustplayer_MpvPlugin_nativeStatus(
+    mut env: jni::JNIEnv<'_>,
+    _this: jni::objects::JObject<'_>,
+    session: jni::objects::JString<'_>,
+    slot: jni::objects::JString<'_>,
+    status: jni::objects::JString<'_>,
+    detail: jni::objects::JString<'_>,
+) {
+    fn read(env: &mut jni::JNIEnv<'_>, value: &jni::objects::JString<'_>) -> String {
+        env.get_string(value).map(Into::into).unwrap_or_default()
+    }
+    let session = read(&mut env, &session);
+    let slot = read(&mut env, &slot);
+    let status = read(&mut env, &status);
+    let detail = read(&mut env, &detail);
+    if session.is_empty() || status.is_empty() {
+        return;
+    }
+    if let Some(app) = ANDROID_APP_HANDLE.get() {
+        let _ = app.emit(
+            "native-player-status",
+            json!({
+                "session": session,
+                "slot": if slot.is_empty() { "main".to_string() } else { slot },
+                "status": status,
+                "detail": detail,
+            }),
+        );
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -1180,7 +1225,7 @@ fn open_native_player(
     bounds: Option<PlayerBounds>,
     slot: Option<String>,
     muted: Option<bool>,
-) -> Result<String, String> {
+) -> Result<NativePlayerLaunch, String> {
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("http://")
         || lower.starts_with("https://")
@@ -1230,7 +1275,11 @@ fn open_native_player(
                 )
             })?;
             embedded_player::start(app.clone(), slot_key.clone(), child);
-            return Ok("engine-embedded".into());
+            return Ok(NativePlayerLaunch {
+                mode: "engine-embedded".into(),
+                session: None,
+                slot: slot_key,
+            });
         }
         #[cfg(not(windows))]
         let _ = (want_embed, bounds, start_muted);
@@ -1246,8 +1295,12 @@ fn open_native_player(
             engine.arg(format!("--title=Rust Player — {t}"));
         }
         if let Ok(child) = engine.spawn() {
-            track_native_mpv(app.clone(), slot_key, child);
-            return Ok("engine-window".into());
+            track_native_mpv(app.clone(), slot_key.clone(), child);
+            return Ok(NativePlayerLaunch {
+                mode: "engine-window".into(),
+                session: None,
+                slot: slot_key,
+            });
         }
     }
 
@@ -1270,7 +1323,7 @@ fn open_native_player(
     slot: Option<String>,
     muted: Option<bool>,
     is_live: Option<bool>,
-) -> Result<String, String> {
+) -> Result<NativePlayerLaunch, String> {
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("http://")
         || lower.starts_with("https://")
@@ -1279,6 +1332,7 @@ fn open_native_player(
     {
         return Err("Only http, https, rtsp, and rtsps streams are supported.".into());
     }
+    let slot_key = slot.unwrap_or_else(|| "main".into());
     let request = json!({
         "url": url,
         "userAgent": user_agent.unwrap_or_default(),
@@ -1288,13 +1342,22 @@ fn open_native_player(
         "isLive": is_live.unwrap_or(true),
         "embedded": embedded.unwrap_or(true),
         "bounds": bounds,
-        "slot": slot.unwrap_or_else(|| "main".into())
+        "slot": slot_key.clone()
     });
-    state
+    let response: Value = state
         .0
         .run_mobile_plugin::<Value>("openPlayer", request)
         .map_err(|error| format!("Could not open native Android player: {error}"))?;
-    Ok("mpv-embedded".into())
+    let session = response
+        .get("session")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    Ok(NativePlayerLaunch {
+        mode: "mpv-embedded".into(),
+        session,
+        slot: slot_key,
+    })
 }
 
 #[cfg(target_os = "ios")]
@@ -1307,7 +1370,7 @@ fn open_native_player(
     _embedded: Option<bool>,
     _slot: Option<String>,
     _muted: Option<bool>,
-) -> Result<String, String> {
+) -> Result<NativePlayerLaunch, String> {
     Err("Native mpv playback is not configured for iOS.".into())
 }
 

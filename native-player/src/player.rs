@@ -1546,8 +1546,7 @@ impl EmbeddedPlayer {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let fs_lbl = if is_fullscreen { "Exit Full" } else { "Fullscreen" };
-                        if ui.button(fs_lbl).clicked() {
+                        if !is_fullscreen && ui.button("Fullscreen").clicked() {
                             action.toggle_fullscreen = true;
                             self.state.last_interaction = now;
                         }

@@ -10,6 +10,7 @@ const directAssets = [
   'fullscreen.js',
   'playlist-check.js',
   'playlist-formats.js',
+  'native-player-state.js',
   'logo.svg',
   'mobile/mobile.css',
   'mobile/mobile.js'
