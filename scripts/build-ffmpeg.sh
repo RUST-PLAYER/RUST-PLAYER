@@ -36,7 +36,6 @@ if [[ ! -f "$prefix/lib/libavcodec.a" ]]; then
       --disable-doc \
       --disable-avdevice \
       --disable-avfilter \
-      --disable-postproc \
       --disable-autodetect \
       --enable-protocol=file,http,https,tcp,udp,rtp,rtsp,hls \
       --enable-demuxer=mpegts,hls,matroska,mp3,aac,flv \
