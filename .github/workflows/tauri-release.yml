@@ -65,10 +65,10 @@ jobs:
 
   macos:
     needs: test
-    # Use the base label (currently macos-26 arm64): macos-15 arm64 was sitting
-    # queued past GitHub's 15-minute timeout, while macos-latest scheduled in
-    # seconds during a runner-label probe.
-    runs-on: macos-latest
+    # macos-latest/macos-26 (arm64) and macos-15-intel were queueing past
+    # GitHub's 15-minute timeout; macos-26-intel consistently schedules in
+    # seconds, so build on that runner.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
