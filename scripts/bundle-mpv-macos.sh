@@ -29,6 +29,8 @@ if [[ "$digest" == sha256:* ]]; then
 fi
 
 unzip -q "$archive" -d "$work/unpacked"
+# The release zip wraps mpv.app in a tarball.
+tar -xzf "$work/unpacked/mpv.tar.gz" -C "$work/unpacked"
 app="$(find "$work/unpacked" -type d -name mpv.app -print -quit)"
 [[ -n "$app" && -x "$app/Contents/MacOS/mpv" ]] || { echo 'mpv archive has no runnable mpv.app' >&2; exit 1; }
 rm -rf "$resources/mpv.app"
