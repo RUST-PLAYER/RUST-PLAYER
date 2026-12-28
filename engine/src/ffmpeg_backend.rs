@@ -23,6 +23,13 @@ fn err_to_string(code: c_int) -> String {
     }
 }
 
+fn source_err(error: SourceError) -> String {
+    match error {
+        SourceError::Eof => "unexpected end of stream".to_string(),
+        SourceError::Failed(message) => message,
+    }
+}
+
 fn check(code: c_int, what: &str) -> Result<c_int, SourceError> {
     if code < 0 {
         Err(SourceError::Failed(format!(
@@ -106,22 +113,28 @@ pub fn open_source(url: &str, opts: &StreamOptions) -> Result<Box<dyn Source>, S
     };
 
     let video = if has_video {
-        Some(Track::open(
-            ic,
-            v_index as usize,
-            if v_dec.is_null() { None } else { Some(v_dec) },
-            "video",
-        )?)
+        Some(
+            Track::open(
+                ic,
+                v_index as usize,
+                if v_dec.is_null() { None } else { Some(v_dec) },
+                "video",
+            )
+            .map_err(source_err)?,
+        )
     } else {
         None
     };
     let audio = if has_audio {
-        Some(Track::open(
-            ic,
-            a_index as usize,
-            if a_dec.is_null() { None } else { Some(a_dec) },
-            "audio",
-        )?)
+        Some(
+            Track::open(
+                ic,
+                a_index as usize,
+                if a_dec.is_null() { None } else { Some(a_dec) },
+                "audio",
+            )
+            .map_err(source_err)?,
+        )
     } else {
         None
     };
@@ -210,7 +223,7 @@ impl Track {
     fn receive_frames(&mut self) -> Result<Vec<DecodedFrame>, SourceError> {
         let mut out = Vec::new();
         loop {
-            let frame = unsafe { ff::av_frame_alloc() }.cast::<ff::AVFrame>();
+            let mut frame = unsafe { ff::av_frame_alloc() }.cast::<ff::AVFrame>();
             let ret = unsafe { ff::avcodec_receive_frame(self.ctx, frame) };
             if ret < 0 {
                 unsafe { ff::av_frame_free(&mut frame) };
@@ -251,13 +264,14 @@ impl Track {
         let w = (*self.ctx).width.max(1) as usize;
         let h = (*self.ctx).height.max(1) as usize;
         if self.sws.is_none() {
+            let src_format: ff::AVPixelFormat = std::mem::transmute((*frame).format);
             let sws = ff::sws_getContext(
                 w as c_int,
                 h as c_int,
-                (*frame).format,
+                src_format,
                 w as c_int,
                 h as c_int,
-                ff::AV_PIX_FMT_RGBA,
+                ff::AVPixelFormat::AV_PIX_FMT_RGBA,
                 ff::SWS_BILINEAR,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
@@ -271,15 +285,17 @@ impl Track {
         let mut dst = vec![0u8; w * h * 4];
         let dst_ptr = dst.as_mut_ptr();
         let dst_stride = (w * 4) as c_int;
+        let mut dst_ptrs: [*mut u8; 1] = [dst_ptr];
+        let dst_strides: [c_int; 1] = [dst_stride];
         check(
             ff::sws_scale(
                 self.sws.unwrap(),
-                (*frame).data.as_ptr(),
+                (*frame).data.as_ptr() as *const *const u8,
                 (*frame).linesize.as_ptr(),
                 0,
                 h as c_int,
-                [dst_ptr].as_ptr(),
-                [dst_stride].as_ptr(),
+                dst_ptrs.as_mut_ptr(),
+                dst_strides.as_ptr(),
             ),
             "sws_scale",
         )?;
@@ -330,12 +346,14 @@ impl Track {
         let n = (*frame).nb_samples.max(1) as usize;
         let mut out = vec![0u8; n * 2 * 4];
         let out_ptr = out.as_mut_ptr();
+        let mut out_ptrs: [*mut u8; 1] = [out_ptr];
+        let in_ptrs = (*frame).extended_data as *mut *const u8;
         let produced = check(
             ff::swr_convert(
                 self.swr.unwrap(),
-                [out_ptr].as_ptr(),
+                out_ptrs.as_mut_ptr(),
                 n as c_int,
-                (*frame).extended_data as *const *const u8,
+                in_ptrs,
                 n as c_int,
             ),
             "swr_convert",
@@ -367,7 +385,7 @@ impl Drop for Track {
             if let Some(sws) = self.sws.take() {
                 ff::sws_freeContext(sws);
             }
-            if let Some(swr) = self.swr.take() {
+            if let Some(mut swr) = self.swr.take() {
                 ff::swr_free(&mut swr);
             }
             ff::avcodec_free_context(&mut self.ctx);
@@ -469,7 +487,7 @@ impl Source for FfmpegSource {
             }
             for track in self.audio.as_mut().into_iter() {
                 ff::avcodec_flush_buffers(track.ctx);
-                if let Some(swr) = track.swr.take() {
+                if let Some(mut swr) = track.swr.take() {
                     ff::swr_free(&mut swr);
                 }
             }

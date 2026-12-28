@@ -11,7 +11,7 @@ set -euo pipefail
 exec 3>&1
 exec 1>&2
 
-FFMPEG_TAG="n6.1.1"
+FFMPEG_TAG="n9.1"
 jobs="${MPV_BUILD_JOBS:-4}"
 
 build_root="${BUILD_ROOT:-$PWD/.ffmpeg-build}"
