@@ -761,7 +761,7 @@ function tryNativeFallback(rawUrl,headers,title){
  if(!inv)return;
  inv('open_native_player',{url:rawUrl,userAgent:headers?.['User-Agent']||null,referer:headers?.['Referer']||null,title:title||null,embedded:false,bounds:null,slot:'main'})
   .then(mode=>{v.pause();const s=$('#play-status');if(s){s.hidden=false;s.textContent=mode==='vlc'?'Playing in native VLC window':'Playing in native mpv viewer'}})
-  .catch(err=>{const s=$('#play-status');if(s){s.hidden=false;s.textContent=String(err||'No WebView audio — install mpv or VLC')}});
+  .catch(err=>{const s=$('#play-status');if(s){s.hidden=false;s.textContent=String(err||'Playback error')}});
 }
 function liveFormat(){const v=localStorage.getItem('pulse_fmt');return v==='ts'||v==='flv'?v:'hls'}
 function liveSession(video,x,status,forceAac=false){

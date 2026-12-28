@@ -1129,6 +1129,8 @@ fn resolve_mpv(app: &tauri::AppHandle) -> Option<String> {
             let exe_name = if cfg!(windows) { "mpv.exe" } else { "mpv" };
             let mut candidates: Vec<std::path::PathBuf> = Vec::new();
             if let Ok(res_dir) = app.path().resource_dir() {
+                // Check bundled mpv in resources/mpv/ subdirectory first
+                candidates.push(res_dir.join("resources").join("mpv").join(exe_name));
                 candidates.push(res_dir.join("resources").join(exe_name));
                 candidates.push(res_dir.join(exe_name));
                 candidates.push(res_dir.join("mpv").join(exe_name));
@@ -1139,13 +1141,14 @@ fn resolve_mpv(app: &tauri::AppHandle) -> Option<String> {
             {
                 let source_resources =
                     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
-                candidates.push(source_resources.join(exe_name));
                 candidates.push(source_resources.join("mpv").join(exe_name));
+                candidates.push(source_resources.join(exe_name));
                 #[cfg(target_os = "macos")]
                 candidates.push(source_resources.join("mpv.app").join("Contents/MacOS/mpv"));
             }
             if let Ok(exe) = std::env::current_exe() {
                 if let Some(dir) = exe.parent() {
+                    candidates.push(dir.join("resources").join("mpv").join(exe_name));
                     candidates.push(dir.join("resources").join(exe_name));
                     candidates.push(dir.join(exe_name));
                     candidates.push(dir.join("mpv").join(exe_name));
@@ -1158,16 +1161,8 @@ fn resolve_mpv(app: &tauri::AppHandle) -> Option<String> {
                     return Some(c.to_string_lossy().into_owned());
                 }
             }
-            find_player_bin(
-                &["mpv", "mpv.exe"],
-                &[
-                    r"C:\Program Files\mpv\mpv.exe",
-                    r"C:\Program Files\mpv.net\mpvnet.exe",
-                    "/opt/homebrew/bin/mpv",
-                    "/usr/local/bin/mpv",
-                    "/usr/bin/mpv",
-                ],
-            )
+            // Don't fall back to system mpv - we bundle it
+            None
         })
         .clone()
 }
