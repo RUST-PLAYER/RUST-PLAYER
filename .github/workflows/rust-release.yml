@@ -1,10 +1,9 @@
-name: Release Native Rust IPTV Player
+name: Release Native Rust IPTV Player (legacy)
 
 on:
   workflow_dispatch:
   push:
-    branches: [ 'RUST-PLAYER', 'main' ]
-    tags: ['native-v*', 'v*']
+    tags: ['native-v*']
 
 permissions:
   contents: write

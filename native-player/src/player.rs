@@ -31,7 +31,7 @@ pub struct TrackInfo {
     pub selected: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LoadRequest {
     pub url: String,
     pub title: String,

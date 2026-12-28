@@ -28,7 +28,7 @@
     clearHideTimer();
     hideTimer = setTimeout(() => {
       if (isExpanded()) side.classList.remove('controls-visible');
-    }, 4000);
+    }, 10000);
   }
 
   function enterExpanded() {
@@ -58,6 +58,11 @@
     else enterExpanded();
   });
 
+  // Listen above the player element too: the embedded mpv child surface can
+  // intercept pointer movement before it reaches #side.
+  window.addEventListener('pointermove', showControls, { capture: true, passive: true });
+  window.addEventListener('mousemove', showControls, { capture: true, passive: true });
+  window.addEventListener('pointerdown', showControls, { capture: true, passive: true });
   side.addEventListener('mousemove', showControls);
   side.addEventListener('pointerdown', showControls);
   side.addEventListener('click', e => {
@@ -72,8 +77,19 @@
       e.stopPropagation();
       return;
     }
+    // Android TV / Fire TV remote back key
+    if (e.key === 'GoBack' || e.key === 'Back') {
+      if (exitExpanded()) e.preventDefault();
+      return;
+    }
     showControls();
   });
+
+  // Relay cursor movement emitted by the Rust backend when the native mpv
+  // HWND surface intercepts pointer events on Windows.
+  if (window.__TAURI__?.event) {
+    window.__TAURI__.event.listen('native-player-pointer-move', showControls);
+  }
 
   // Exit expanded mode automatically when navigating away from the Browse screen.
   const appScreen = document.querySelector('#app');

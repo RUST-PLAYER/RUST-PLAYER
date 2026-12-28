@@ -3,14 +3,15 @@
   "version": "1.8.2",
   "description": "Rust Player - Xtream Codes IPTV player",
   "author": "Rust Player",
-  "main": "main.js",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "build:tauri": "node scripts/build-tauri.js",
+    "build:web-assets": "node scripts/build-tauri.js",
     "test": "node --test",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
   },
   "dependencies": {
     "@capacitor/android": "7.6.11",
@@ -22,9 +23,8 @@
   },
   "devDependencies": {
     "@capacitor/cli": "7.6.11",
-    "@resvg/resvg-js": "2.6.2",
-    "electron": "45.8.2",
-    "electron-builder": "26.18.0"
+    "@tauri-apps/cli": "2.13.1",
+    "7zip-bin": "5.2.0"
   },
   "overrides": {
     "glob@7": "15.0.9",
@@ -32,62 +32,6 @@
     "minimatch@10": "11.0.19",
     "semver@7": "7.8.6",
     "tar@7": "8.1.10"
-  },
-  "build": {
-    "appId": "com.pulse.player",
-    "productName": "Rust Player",
-    "directories": {
-      "output": "dist"
-    },
-    "files": [
-      "main.js",
-      "index.html",
-      "guide.js",
-      "fullscreen.js",
-      "playback.js",
-      "playlist-check.js",
-      "playlist-formats.js",
-      "preload.js",
-      "node_modules/hls.js/dist/hls.min.js",
-      "node_modules/mpegts.js/dist/mpegts.js",
-      "package.json",
-      "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2",
-      "node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-500-normal.woff2",
-      "node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2",
-      "build/icon.png",
-      "logo.svg",
-      "!node_modules/@capacitor/**"
-    ],
-    "win": {
-      "target": "nsis",
-      "icon": "build/icon.ico"
-    },
-    "mac": {
-      "target": "dmg",
-      "icon": "build/icon-mac.png",
-      "artifactName": "Rust-Player-mac-${arch}.${ext}",
-      "category": "public.app-category.entertainment"
-    },
-    "linux": {
-      "target": [
-        "AppImage"
-      ],
-      "icon": "build/icons",
-      "category": "AudioVideo",
-      "artifactName": "Rust-Player-Linux-${arch}.${ext}"
-    },
-    "nsis": {
-      "installerIcon": "build/icon.ico",
-      "uninstallerIcon": "build/icon.ico",
-      "oneClick": false,
-      "perMachine": true,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "Rust Player",
-      "artifactName": "Rust-Player-Setup.${ext}",
-      "deleteAppDataOnUninstall": false
-    }
   },
   "license": "MIT",
   "homepage": "https://github.com/RUST-PLAYER/RUST-PLAYER"

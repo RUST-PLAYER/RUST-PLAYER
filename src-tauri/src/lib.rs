@@ -1,5 +1,11 @@
 use std::collections::HashMap;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::process::Child;
 use std::process::Command;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -10,6 +16,7 @@ use quick_xml::Reader;
 use regex::Regex;
 use reqwest::Client;
 use serde_json::{json, Value};
+use tauri::Emitter;
 #[allow(unused_imports)]
 use tauri::Manager;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -24,7 +31,9 @@ fn encode_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.as_bytes() {
         let ch = *byte as char;
-        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')') {
+        if ch.is_ascii_alphanumeric()
+            || matches!(ch, '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')')
+        {
             out.push(ch);
         } else {
             out.push_str(&format!("%{:02X}", byte));
@@ -113,7 +122,7 @@ fn normalize_server(raw: &str) -> Result<String, String> {
     let url = reqwest::Url::parse(&with_scheme)
         .map_err(|_| "Enter a valid HTTP or HTTPS server URL.".to_string())?;
     if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().map_or(true, |h| h.is_empty())
+        || url.host_str().is_none_or(|h| h.is_empty())
         || !url.username().is_empty()
         || url.password().is_some()
     {
@@ -155,7 +164,9 @@ async fn check_xtream(url: String, user: String, pass: String) -> Result<Value, 
         .timeout(Duration::from_secs(20))
         .send()
         .await
-        .map_err(|_| "Cannot reach the server. Check the URL and internet connection.".to_string())?;
+        .map_err(|_| {
+            "Cannot reach the server. Check the URL and internet connection.".to_string()
+        })?;
     let status = response.status();
     if !status.is_success() {
         let code = status.as_u16();
@@ -167,10 +178,9 @@ async fn check_xtream(url: String, user: String, pass: String) -> Result<Value, 
         .into());
     }
 
-    let body = response
-        .text()
-        .await
-        .map_err(|_| "Cannot reach the server. Check the URL and internet connection.".to_string())?;
+    let body = response.text().await.map_err(|_| {
+        "Cannot reach the server. Check the URL and internet connection.".to_string()
+    })?;
     let data: Value = serde_json::from_str(&body)
         .map_err(|_| "This URL did not return an Xtream server response.".to_string())?;
     let user_info = data
@@ -209,7 +219,11 @@ fn attr(line: &str, name: &str) -> String {
 
 fn add_cat(cats: &mut Vec<Value>, index: &mut HashMap<String, String>, name: &str) -> String {
     let trimmed = name.trim();
-    let label = if trimmed.is_empty() { "Uncategorized" } else { trimmed };
+    let label = if trimmed.is_empty() {
+        "Uncategorized"
+    } else {
+        trimmed
+    };
     if let Some(id) = index.get(label) {
         return id.clone();
     }
@@ -237,7 +251,8 @@ struct Pending {
 #[tauri::command]
 fn parse_m3u(text: String) -> Result<Value, String> {
     let series_re = Regex::new(r"(?i)\bs\d{1,2}\s?e\d{1,2}\b").map_err(|e| e.to_string())?;
-    let movie_ext_re = Regex::new(r"(?i)\.(mp4|mkv|avi|mov|webm)(\?|$)").map_err(|e| e.to_string())?;
+    let movie_ext_re =
+        Regex::new(r"(?i)\.(mp4|mkv|avi|mov|webm)(\?|$)").map_err(|e| e.to_string())?;
     let movie_group_re = Regex::new(r"(?i)\b(movie|vod|film)\b").map_err(|e| e.to_string())?;
     let container_re = Regex::new(r"\.([a-z0-9]{2,4})$").map_err(|e| e.to_string())?;
 
@@ -280,11 +295,19 @@ fn parse_m3u(text: String) -> Result<Value, String> {
                 title
             } else {
                 let tvg_name = attr(line, "tvg-name");
-                if tvg_name.is_empty() { "Untitled".into() } else { tvg_name }
+                if tvg_name.is_empty() {
+                    "Untitled".into()
+                } else {
+                    tvg_name
+                }
             };
             let group = {
                 let g = attr(line, "group-title");
-                if g.is_empty() { "Uncategorized".into() } else { g }
+                if g.is_empty() {
+                    "Uncategorized".into()
+                } else {
+                    g
+                }
             };
             current = Some(Pending {
                 name,
@@ -311,7 +334,11 @@ fn parse_m3u(text: String) -> Result<Value, String> {
                 .next()
                 .unwrap_or("Channel");
             Pending {
-                name: if name.is_empty() { "Channel".into() } else { name.to_string() },
+                name: if name.is_empty() {
+                    "Channel".into()
+                } else {
+                    name.to_string()
+                },
                 epg_channel_id: String::new(),
                 stream_icon: String::new(),
                 group: "Uncategorized".into(),
@@ -337,7 +364,7 @@ fn parse_m3u(text: String) -> Result<Value, String> {
             }));
         } else if is_movie {
             let cat_id = add_cat(&mut vod_cats, &mut vod_index, &meta.group);
-            let path = lower.split(|c| c == '?' || c == '#').next().unwrap_or("");
+            let path = lower.split(['?', '#']).next().unwrap_or("");
             let ext = container_re
                 .captures(path)
                 .map(|c| c[1].to_string())
@@ -394,7 +421,9 @@ fn decode_title(raw: &str) -> String {
         if let Ok(decoded) = String::from_utf8(bytes) {
             if !decoded.is_empty()
                 && !decoded.contains('\u{FFFD}')
-                && decoded.chars().all(|c| c.is_whitespace() || !c.is_control())
+                && decoded
+                    .chars()
+                    .all(|c| c.is_whitespace() || !c.is_control())
             {
                 return decoded;
             }
@@ -490,11 +519,13 @@ fn parse_xmltv(xml: &str) -> Result<(Vec<XmlChannel>, Vec<XmlProgramme>), String
                             has_title: false,
                         });
                     }
-                    b"title" if current_programme.is_some() => {
-                        if !current_programme.as_ref().unwrap().has_title {
-                            title_buf.clear();
-                            capture = 2;
-                        }
+                    b"title"
+                        if current_programme
+                            .as_ref()
+                            .is_some_and(|programme| !programme.has_title) =>
+                    {
+                        title_buf.clear();
+                        capture = 2;
                     }
                     _ => {}
                 }
@@ -637,9 +668,7 @@ async fn xmltv_programmes(
     let channel_id = channel.unwrap_or_default();
     let display_name = name.unwrap_or_default();
     let mut id = channel_id;
-    if !display_name.trim().is_empty()
-        && (id.is_empty() || !channels.iter().any(|c| c.id == id))
-    {
+    if !display_name.trim().is_empty() && (id.is_empty() || !channels.iter().any(|c| c.id == id)) {
         let target = display_name.trim().to_ascii_lowercase();
         if let Some(found) = channels.iter().find(|c| {
             c.names
@@ -723,7 +752,7 @@ mod embedded_player {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongPtrW, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE,
-        HWND_TOP, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+        HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
         WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
         WS_VISIBLE,
     };
@@ -744,7 +773,11 @@ mod embedded_player {
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
             .take(16)
             .collect();
-        let clean = if clean.is_empty() { "main".to_string() } else { clean };
+        let clean = if clean.is_empty() {
+            "main".to_string()
+        } else {
+            clean
+        };
         format!("{PLAYER_PREFIX}{clean}")
     }
 
@@ -896,6 +929,32 @@ mod embedded_player {
                 },
             ));
         }
+
+        // Poll cursor position while the embedded player is active and relay movement
+        // to the WebView so fullscreen controls can show over the native HWND surface.
+        {
+            use windows::Win32::Foundation::POINT;
+            use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+            let app_ptr = app.clone();
+            let handle_ptr = slot_handle.clone();
+            std::thread::spawn(move || {
+                let mut last = POINT { x: -1, y: -1 };
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    if handle_ptr.lock().map(|g| g.is_none()).unwrap_or(true) {
+                        break;
+                    }
+                    let mut pt = POINT { x: 0, y: 0 };
+                    if unsafe { GetCursorPos(&mut pt).is_ok() }
+                        && (pt.x != last.x || pt.y != last.y)
+                    {
+                        last = pt;
+                        let _ = app_ptr.emit("native-player-pointer-move", ());
+                    }
+                }
+            });
+        }
+
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_millis(400));
             let exited = {
@@ -964,11 +1023,93 @@ mod embedded_player {
 fn cleanup_native_player(app: &tauri::AppHandle) {
     #[cfg(all(not(any(target_os = "android", target_os = "ios")), windows))]
     embedded_player::stop(app);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    stop_native_mpv(None);
     #[cfg(not(all(not(any(target_os = "android", target_os = "ios")), windows)))]
     let _ = app;
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 static MPV_PATH: OnceLock<Option<String>> = OnceLock::new();
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+type NativeMpvChild = Arc<Mutex<Option<Child>>>;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+type NativeMpvRegistry = Mutex<HashMap<String, (u64, NativeMpvChild)>>;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static NATIVE_MPV_CHILDREN: OnceLock<NativeMpvRegistry> = OnceLock::new();
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static NATIVE_MPV_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn stop_native_mpv(slot: Option<&str>) {
+    let Some(children) = NATIVE_MPV_CHILDREN.get() else {
+        return;
+    };
+    let stopped = if let Ok(mut active) = children.lock() {
+        match slot {
+            Some(slot) => active
+                .remove(slot)
+                .map(|(_, child)| vec![child])
+                .unwrap_or_default(),
+            None => active
+                .drain()
+                .map(|(_, (_, child))| child)
+                .collect::<Vec<_>>(),
+        }
+    } else {
+        Vec::new()
+    };
+    for child in stopped {
+        if let Ok(mut process) = child.lock() {
+            if let Some(process) = process.as_mut() {
+                let _ = process.kill();
+                let _ = process.wait();
+            }
+            process.take();
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn track_native_mpv(app: tauri::AppHandle, slot: String, child: Child) {
+    stop_native_mpv(Some(&slot));
+    let generation = NATIVE_MPV_GENERATION.fetch_add(1, Ordering::Relaxed);
+    let child = Arc::new(Mutex::new(Some(child)));
+    let active = NATIVE_MPV_CHILDREN.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut active) = active.lock() {
+        active.insert(slot.clone(), (generation, child.clone()));
+    }
+    std::thread::spawn(move || loop {
+        let exited = match child.lock() {
+            Ok(mut process) => match process.as_mut() {
+                Some(process) => matches!(process.try_wait(), Ok(Some(_)) | Err(_)),
+                None => true,
+            },
+            Err(_) => true,
+        };
+        if exited {
+            let is_current = active
+                .lock()
+                .map(|mut active| {
+                    if active.get(&slot).map(|(current, _)| *current) == Some(generation) {
+                        active.remove(&slot);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if is_current {
+                let _ = app.emit("native-player-closed", slot.clone());
+            }
+            if let Ok(mut process) = child.lock() {
+                process.take();
+            }
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    });
+}
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn resolve_mpv(app: &tauri::AppHandle) -> Option<String> {
@@ -980,12 +1121,25 @@ fn resolve_mpv(app: &tauri::AppHandle) -> Option<String> {
                 candidates.push(res_dir.join("resources").join(exe_name));
                 candidates.push(res_dir.join(exe_name));
                 candidates.push(res_dir.join("mpv").join(exe_name));
+                #[cfg(target_os = "macos")]
+                candidates.push(res_dir.join("mpv.app").join("Contents/MacOS/mpv"));
+            }
+            #[cfg(debug_assertions)]
+            {
+                let source_resources =
+                    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
+                candidates.push(source_resources.join(exe_name));
+                candidates.push(source_resources.join("mpv").join(exe_name));
+                #[cfg(target_os = "macos")]
+                candidates.push(source_resources.join("mpv.app").join("Contents/MacOS/mpv"));
             }
             if let Ok(exe) = std::env::current_exe() {
                 if let Some(dir) = exe.parent() {
                     candidates.push(dir.join("resources").join(exe_name));
                     candidates.push(dir.join(exe_name));
                     candidates.push(dir.join("mpv").join(exe_name));
+                    #[cfg(target_os = "macos")]
+                    candidates.push(dir.join("mpv.app").join("Contents/MacOS/mpv"));
                 }
             }
             for c in candidates {
@@ -1010,14 +1164,30 @@ fn resolve_mpv(app: &tauri::AppHandle) -> Option<String> {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 fn has_embedded_player(app: tauri::AppHandle) -> bool {
-    if cfg!(windows) {
-        resolve_mpv(&app).is_some()
-    } else {
-        false
-    }
+    resolve_mpv(&app).is_some()
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(target_os = "android")]
+struct AndroidMpvState(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[cfg(target_os = "android")]
+fn android_mpv_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("mpv")
+        .setup(|app, api| {
+            let handle = api.register_android_plugin("com.pulse.rustplayer", "MpvPlugin")?;
+            app.manage(AndroidMpvState(handle));
+            Ok(())
+        })
+        .build()
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn has_embedded_player() -> bool {
+    true
+}
+
+#[cfg(target_os = "ios")]
 #[tauri::command]
 fn has_embedded_player(_app: tauri::AppHandle) -> bool {
     false
@@ -1025,6 +1195,7 @@ fn has_embedded_player(_app: tauri::AppHandle) -> bool {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn open_native_player(
     app: tauri::AppHandle,
     url: String,
@@ -1053,6 +1224,13 @@ fn open_native_player(
         embedded_player::stop_slot(&app, &slot_key);
     }
 
+    #[cfg(not(windows))]
+    if want_embed {
+        return Err(
+            "Embedded native video surfaces are not yet supported on this platform.".into(),
+        );
+    }
+
     // Try mpv first (minimal dark Rust-Player-style window + full FFmpeg HEVC/AC3/EAC3/DTS decoding)
     if let Some(bin) = resolve_mpv(&app) {
         #[cfg(windows)]
@@ -1063,43 +1241,43 @@ fn open_native_player(
                 width: 960,
                 height: 540,
             });
-            if let Ok(surface) = embedded_player::container(&app, &slot_key, &b) {
-                let id = surface.0 as usize;
-                let pipe = embedded_player::pipe_path(&slot_key);
-                let mut mpv = Command::new(&bin);
-                mpv.arg("--force-window=yes")
-                    .arg("--hwdec=auto")
-                    .arg("--background-color=#0a0a0a")
-                    .arg("--border=no")
-                    .arg("--osc=yes")
-                    .arg("--osd-bar=no")
-                    .arg("--osd-color=#ededed")
-                    .arg(
-                        "--script-opts=osc-layout=slimbox,osc-seekbarstyle=bar,osc-hidetimeout=2000",
-                    )
-                    .arg(format!("--input-ipc-server={pipe}"))
-                    .arg(format!("--wid=0x{id:x}"));
-                if start_muted {
-                    mpv.arg("--mute=yes");
-                }
-                if let Some(ua) = user_agent.as_deref().filter(|s| !s.is_empty()) {
-                    mpv.arg(format!("--user-agent={ua}"));
-                }
-                if let Some(r) = referer.as_deref().filter(|s| !s.is_empty()) {
-                    mpv.arg(format!("--referrer={r}"));
-                }
-                if let Some(t) = title.as_deref().filter(|s| !s.is_empty()) {
-                    mpv.arg(format!("--title=Rust Player — {t}"));
-                } else {
-                    mpv.arg("--title=Rust Player");
-                }
-                mpv.arg(&url);
-                if let Ok(child) = mpv.spawn() {
-                    embedded_player::start(app.clone(), slot_key.clone(), child, Some(pipe));
-                    return Ok("mpv-embedded".into());
-                }
-                embedded_player::stop_slot(&app, &slot_key);
+            let surface = embedded_player::container(&app, &slot_key, &b)?;
+            let id = surface.0 as usize;
+            let pipe = embedded_player::pipe_path(&slot_key);
+            let mut mpv = Command::new(&bin);
+            mpv.arg("--force-window=yes")
+                .arg("--hwdec=auto")
+                .arg("--background-color=#0a0a0a")
+                .arg("--border=no")
+                .arg("--osc=yes")
+                .arg("--osd-bar=no")
+                .arg("--osd-color=#ededed")
+                .arg(
+                    "--script-opts=osc-layout=bottombar,osc-seekbarstyle=bar,osc-hidetimeout=10000,osc-skip_backward_mbtn_left_down_command=seek -10,osc-skip_forward_mbtn_left_down_command=seek 10",
+                )
+                .arg(format!("--input-ipc-server={pipe}"))
+                .arg(format!("--wid=0x{id:x}"));
+            if start_muted {
+                mpv.arg("--mute=yes");
             }
+            if let Some(ua) = user_agent.as_deref().filter(|s| !s.is_empty()) {
+                mpv.arg(format!("--user-agent={ua}"));
+            }
+            if let Some(r) = referer.as_deref().filter(|s| !s.is_empty()) {
+                mpv.arg(format!("--referrer={r}"));
+            }
+            if let Some(t) = title.as_deref().filter(|s| !s.is_empty()) {
+                mpv.arg(format!("--title=Rust Player — {t}"));
+            } else {
+                mpv.arg("--title=Rust Player");
+            }
+            mpv.arg(&url);
+            let child = mpv.spawn().map_err(|error| {
+                embedded_player::stop_slot(&app, &slot_key);
+                format!("Could not start bundled mpv in the embedded video surface: {error}")
+            })?;
+            embedded_player::start(app.clone(), slot_key.clone(), child, Some(pipe));
+            return Ok("mpv-embedded".into());
         }
         #[cfg(not(windows))]
         let _ = &slot_key;
@@ -1110,7 +1288,7 @@ fn open_native_player(
             .arg("--background-color=#0a0a0a")
             .arg("--osd-bar=no")
             .arg("--osd-color=#ededed")
-            .arg("--script-opts=osc-layout=slimbox,osc-seekbarstyle=bar,osc-hidetimeout=2000")
+            .arg("--script-opts=osc-layout=bottombar,osc-seekbarstyle=bar,osc-hidetimeout=10000,osc-skip_backward_mbtn_left_down_command=seek -10,osc-skip_forward_mbtn_left_down_command=seek 10")
             .arg("--autofit=70%x70%");
         if let Some(ua) = user_agent.as_deref().filter(|s| !s.is_empty()) {
             mpv.arg(format!("--user-agent={ua}"));
@@ -1124,9 +1302,14 @@ fn open_native_player(
             mpv.arg("--title=Rust Player");
         }
         mpv.arg(&url);
-        if mpv.spawn().is_ok() {
-            return Ok("mpv".into());
+        if let Ok(child) = mpv.spawn() {
+            track_native_mpv(app.clone(), slot_key.clone(), child);
+            return Ok("mpv-window".into());
         }
+    }
+
+    if want_embed {
+        return Err("Bundled mpv is missing; the embedded video surface cannot start.".into());
     }
 
     // Fallback to VLC / IINA if mpv is not installed.
@@ -1156,7 +1339,47 @@ fn open_native_player(
     Err("Install mpv (winget install mpv) or VLC for full HEVC/AC3/EAC3/DTS audio & video.".into())
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn open_native_player(
+    state: tauri::State<'_, AndroidMpvState>,
+    url: String,
+    user_agent: Option<String>,
+    referer: Option<String>,
+    title: Option<String>,
+    embedded: Option<bool>,
+    bounds: Option<Value>,
+    slot: Option<String>,
+    muted: Option<bool>,
+    is_live: Option<bool>,
+) -> Result<String, String> {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("rtsp://")
+        || lower.starts_with("rtsps://"))
+    {
+        return Err("Only http, https, rtsp, and rtsps streams are supported.".into());
+    }
+    let request = json!({
+        "url": url,
+        "userAgent": user_agent.unwrap_or_default(),
+        "referer": referer.unwrap_or_default(),
+        "title": title.unwrap_or_default(),
+        "muted": muted.unwrap_or(false),
+        "isLive": is_live.unwrap_or(true),
+        "embedded": embedded.unwrap_or(true),
+        "bounds": bounds,
+        "slot": slot.unwrap_or_else(|| "main".into())
+    });
+    state
+        .0
+        .run_mobile_plugin::<()>("openPlayer", request)
+        .map_err(|error| format!("Could not open native Android player: {error}"))?;
+    Ok("mpv-embedded".into())
+}
+
+#[cfg(target_os = "ios")]
 #[tauri::command]
 fn open_native_player(
     _url: String,
@@ -1167,7 +1390,7 @@ fn open_native_player(
     _slot: Option<String>,
     _muted: Option<bool>,
 ) -> Result<String, String> {
-    Err("External mpv/VLC launch is desktop-only; mobile uses native ExoPlayer.".into())
+    Err("Native mpv playback is not configured for iOS.".into())
 }
 
 #[cfg(all(not(any(target_os = "android", target_os = "ios")), windows))]
@@ -1194,25 +1417,31 @@ fn set_native_player_bounds(
 
 #[cfg(not(all(not(any(target_os = "android", target_os = "ios")), windows)))]
 #[tauri::command]
-fn set_native_player_bounds(
-    _slot: Option<String>,
-    _x: i32,
-    _y: i32,
-    _width: i32,
-    _height: i32,
-) {
-}
+fn set_native_player_bounds(_slot: Option<String>, _x: i32, _y: i32, _width: i32, _height: i32) {}
 
 #[cfg(all(not(any(target_os = "android", target_os = "ios")), windows))]
 #[tauri::command]
 fn stop_native_player(app: tauri::AppHandle, slot: Option<String>) {
-    match slot {
-        Some(slot) => embedded_player::stop_slot(&app, &slot),
+    match slot.as_deref() {
+        Some(slot) => embedded_player::stop_slot(&app, slot),
         None => embedded_player::stop(&app),
     }
+    stop_native_mpv(slot.as_deref());
 }
 
-#[cfg(not(all(not(any(target_os = "android", target_os = "ios")), windows)))]
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn stop_native_player(state: tauri::State<'_, AndroidMpvState>) {
+    let _ = state.0.run_mobile_plugin::<()>("stopPlayer", json!({}));
+}
+
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), not(windows)))]
+#[tauri::command]
+fn stop_native_player(slot: Option<String>) {
+    stop_native_mpv(slot.as_deref());
+}
+
+#[cfg(target_os = "ios")]
 #[tauri::command]
 fn stop_native_player(_slot: Option<String>) {}
 
@@ -1225,7 +1454,6 @@ fn set_native_player_muted(slot: Option<String>, muted: bool) {
 #[cfg(not(all(not(any(target_os = "android", target_os = "ios")), windows)))]
 #[tauri::command]
 fn set_native_player_muted(_slot: Option<String>, _muted: bool) {}
-
 
 #[tauri::command]
 fn app_version(app: tauri::AppHandle) -> String {
@@ -1242,7 +1470,11 @@ static FFMPEG_PATH: OnceLock<Option<String>> = OnceLock::new();
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn resolve_ffmpeg(app: &tauri::AppHandle) -> Option<String> {
-    let exe_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    let exe_name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(res_dir) = app.path().resource_dir() {
         candidates.push(res_dir.join("resources").join(exe_name));
@@ -1289,8 +1521,14 @@ fn rewrite_m3u8(body: &str, base: &reqwest::Url, port: u16, ua: &str, referer: &
             out.push('\n');
             continue;
         }
-        let resolved = base.join(line).map(|u| u.to_string()).unwrap_or_else(|_| line.to_string());
-        let mut proxied = format!("http://127.0.0.1:{port}/stream?url={}", encode_component(&resolved));
+        let resolved = base
+            .join(line)
+            .map(|u| u.to_string())
+            .unwrap_or_else(|_| line.to_string());
+        let mut proxied = format!(
+            "http://127.0.0.1:{port}/stream?url={}",
+            encode_component(&resolved)
+        );
         if !ua.is_empty() {
             proxied.push_str("&ua=");
             proxied.push_str(&encode_component(ua));
@@ -1324,14 +1562,18 @@ async fn handle_proxy_conn(mut socket: TcpStream, port: u16) {
         return;
     }
     if method != "GET" || !target.starts_with("/stream") {
-        let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n").await;
+        let _ = socket
+            .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
+            .await;
         return;
     }
 
     let parsed_local = match reqwest::Url::parse(&format!("http://127.0.0.1:{port}{target}")) {
         Ok(u) => u,
         Err(_) => {
-            let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n").await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                .await;
             return;
         }
     };
@@ -1353,7 +1595,9 @@ async fn handle_proxy_conn(mut socket: TcpStream, port: u16) {
     let parsed_remote = match reqwest::Url::parse(&stream_url) {
         Ok(u) if matches!(u.scheme(), "http" | "https") => u,
         _ => {
-            let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n").await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                .await;
             return;
         }
     };
@@ -1427,7 +1671,9 @@ async fn handle_proxy_conn(mut socket: TcpStream, port: u16) {
         }
     }
 
-    let mut req = client().get(parsed_remote.clone()).timeout(Duration::from_secs(30));
+    let mut req = client()
+        .get(parsed_remote.clone())
+        .timeout(Duration::from_secs(30));
     if !ua.is_empty() {
         req = req.header("User-Agent", &ua);
     }
@@ -1498,10 +1744,7 @@ async fn start_stream_proxy(app: tauri::AppHandle) -> Result<u16, String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| format!("Failed to start stream proxy: {e}"))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| e.to_string())?
-        .port();
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let _ = PROXY_PORT.set(port);
     tauri::async_runtime::spawn(async move {
         loop {
@@ -1515,7 +1758,10 @@ async fn start_stream_proxy(app: tauri::AppHandle) -> Result<u16, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android_mpv_plugin());
+    let app = builder
         .invoke_handler(tauri::generate_handler![
             app_version,
             exit_app,

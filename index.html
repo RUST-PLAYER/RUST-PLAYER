@@ -177,9 +177,13 @@ main{min-width:0;min-height:0}
 #cats,#list,#side{min-width:0;min-height:0}
 #side.pulse-expanded{position:fixed;inset:0;z-index:1000;width:100vw;height:100vh;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;outline:0;background:#000;display:block;overflow:hidden}
 #side.pulse-expanded #v{position:absolute;inset:0;display:block;width:100%;height:100%;max-width:none;max-height:none;min-height:0;margin:0;padding:0;border:0;outline:0;aspect-ratio:auto;object-fit:cover;background:#000}
+body.native-mpv #side.pulse-expanded #v{inset:0;width:100%;height:100%}
 #side.pulse-expanded > :not(#v):not(#tv-fullscreen){display:none!important}
 #side.pulse-expanded #tv-fullscreen{position:absolute;right:16px;bottom:16px;z-index:1;margin:0;opacity:0;pointer-events:none;background:var(--sf);color:var(--text);transition:opacity .25s cubic-bezier(.16,1,.3,1),transform .25s cubic-bezier(.16,1,.3,1);transform:translateY(6px)}
 #side.pulse-expanded.controls-visible #tv-fullscreen{opacity:1;pointer-events:auto;transform:none}
+body.native-mpv #side.pulse-expanded #tv-fullscreen{display:none!important}
+#side:not(.pulse-expanded) #tv-fullscreen{align-self:center;margin:4px auto}
+body.native-mpv #quick-actions{display:flex!important}
 @keyframes pulse-screen-in{from{opacity:0;transform:translateY(10px) scale(.99)}to{opacity:1;transform:none}}
 @keyframes pulse-list-in{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
 @keyframes pulse-card-in{from{opacity:0;transform:translateY(12px) scale(.96)}to{opacity:1;transform:none}}
@@ -197,6 +201,7 @@ main{min-width:0;min-height:0}
 #cats button:active,.it:active,.pc:active,.tile-actions button:active{transform:scale(.98)}
 #v{transition:opacity .25s ease}
 body.native-mpv #v{opacity:0!important;pointer-events:none}
+body.native-player-available #v{opacity:0!important;pointer-events:none;background:#000}
 body.native-mpv #quick-actions{display:none!important}
 @media(prefers-reduced-motion:reduce){
   #pl:not(.hide),#home:not(.hide),#set:not(.hide),#app:not(.hide),#list.list-enter,#modal:not(.hide) .card,#dlg:not(.hide) .card,.multi-tile,#epg .g{animation:none!important}
@@ -676,9 +681,7 @@ function bumpNativeRun(slot){const n=(nativeRuns.get(slot)||0)+1;nativeRuns.set(
 function stopNativeSlot(slot='main'){
  bumpNativeRun(slot);
  const st=nativePlayers.get(slot);
- if(!st)return;
- nativePlayers.delete(slot);
- if(slot==='main')document.body.classList.remove('native-mpv');
+ if(st){nativePlayers.delete(slot);if(slot==='main')document.body.classList.remove('native-mpv')}
  const inv=tauriCore();
  if(inv)inv('stop_native_player',{slot}).catch(()=>{});
 }
@@ -706,6 +709,7 @@ function onNativeClosed(ev){
  nativePlayers.delete(slot);
  if(slot==='main'){
   document.body.classList.remove('native-mpv');
+  $('#tv-fullscreen').hidden=true;$('#quick-actions').hidden=true;
   selectedLive=null;v.pause();
   const s=$('#play-status');if(s){s.hidden=false;s.textContent='Native player closed'}
   $('#quick-actions').hidden=true;
@@ -734,15 +738,16 @@ async function startNativePlayback(url,headers,title,opts={}){
  setStatus('Starting native player…');
  const b=boundsOf(el);
  try{
-  const mode=await inv('open_native_player',{url,userAgent:headers?.['User-Agent']||null,referer:headers?.['Referer']||null,title:title||null,embedded:true,bounds:b,slot,muted:Boolean(opts.muted)});
+  const mode=await inv('open_native_player',{url,userAgent:headers?.['User-Agent']||null,referer:headers?.['Referer']||null,title:title||null,embedded:true,bounds:b,slot,muted:Boolean(opts.muted),isLive:opts.isLive!==false});
   if(nativeRuns.get(slot)!==run){inv('stop_native_player',{slot}).catch(()=>{});return true}
   if(mode==='mpv-embedded'){
    nativePlayers.set(slot,{el,last:`${b.x},${b.y},${b.width},${b.height}`});
-   if(main){document.body.classList.add('native-mpv');setStatus('Playing · native mpv')}
+   if(main){document.body.classList.add('native-mpv');setStatus('Playing · native mpv');$('#tv-fullscreen').hidden=false;$('#quick-actions').hidden=false}
    else setStatus('');
    scheduleNativeSync();
    return true;
   }
+  if(main&&mode==='mpv-window')document.body.classList.add('native-mpv');
   setStatus(mode==='vlc'?'Playing in native VLC window':'Playing in native mpv window');
   return true;
  }catch(err){
@@ -803,7 +808,14 @@ function playLive(x){
  $('#btn-mpv').hidden=!tauriCore()||isTvUi();
  single=liveSession(v,x,t=>{s.textContent=t});single.start();
 }
-$('#btn-mute').onclick=()=>{v.muted=!v.muted;$('#btn-mute').textContent=v.muted?'Unmute':'Mute'};
+$('#btn-mute').onclick=()=>{
+ if(nativePlayers.has('main')){
+  const muted=$('#btn-mute').dataset.muted!=='true';
+  $('#btn-mute').dataset.muted=String(muted);$('#btn-mute').textContent=muted?'Unmute':'Mute';
+  tauriCore()?.('set_native_player_muted',{slot:'main',muted}).catch(()=>{});return;
+ }
+ v.muted=!v.muted;$('#btn-mute').textContent=v.muted?'Unmute':'Mute'
+};
 $('#btn-full').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen();else v.requestFullscreen?.()};
 $('#btn-mpv').onclick=()=>{if(!selectedLive)return;const u=selectedLive.direct_url||mediaUrl('live',selectedLive.stream_id,liveFormat()==='hls'?'m3u8':liveFormat()==='flv'?'flv':'ts');tryNativeFallback(u,streamHeaders(),selectedLive.name)};
 function closeMulti(){
@@ -871,6 +883,7 @@ $('#multi-toggle').onclick=()=>{
 $('#multi-count').onchange=e=>resizeMulti(Number(e.target.value));
 v.preload='auto';v.ondblclick=()=>document.fullscreenElement?document.exitFullscreen():v.requestFullscreen();
 addEventListener('keydown',e=>{if(['INPUT','BUTTON','SELECT','TEXTAREA'].includes(e.target.tagName)||$('#app').classList.contains('hide'))return;
+ if(e.key==='f'&&nativePlayers.has('main')){e.preventDefault();if($('#side').classList.contains('pulse-expanded'))window.PulseExitExpanded?.();else window.PulseEnterExpanded?.();return}
  if(nativePlayers.size)return;
  const video=multi?multi.slots[multi.active].video:v;
  if(e.key==='f'){if(document.fullscreenElement)document.exitFullscreen();else video.requestFullscreen?.()}
@@ -920,7 +933,7 @@ show('pl');checkSaved();
 if(tauriCore()){
  tauriCore()('app_version').then(v=>{VER=v}).catch(()=>{});
  tauriCore()('has_ffmpeg').then(f=>{hasBundledFfmpeg=Boolean(f)}).catch(()=>{});
- tauriCore()('has_embedded_player').then(f=>{embeddedAvailable=Boolean(f);bindNativeEvents()}).catch(()=>{});
+ tauriCore()('has_embedded_player').then(f=>{embeddedAvailable=Boolean(f);if(embeddedAvailable)document.body.classList.add('native-player-available');bindNativeEvents()}).catch(()=>{});
  tauriCore()('start_stream_proxy').then(p=>{streamProxyPort=p||0}).catch(()=>{});
 }else if(window.pulse){pulse.version().then(v=>VER=v).catch(()=>{})}
 </script>

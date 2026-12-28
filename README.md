@@ -5,7 +5,7 @@
 <h1 align="center">Rust Player</h1>
 
 <p align="center">
-  Open-source IPTV player for Xtream Codes, M3U/M3U8, and Stalker Portals — built with <strong>Pure Rust (`eframe` + `egui` + `glow` + `libmpv`)</strong> for Windows, macOS, Linux, Android, and Fire TV with <strong>Zero WebViews</strong>.
+  Open-source IPTV player for Xtream Codes, M3U/M3U8, and Stalker Portals — the original HTML/CSS/JavaScript interface runs in Tauri, with Rust handling provider requests and native playback.
 </p>
 
 <p align="center">
@@ -18,13 +18,12 @@
 
 ## Architecture
 
-Rust Player is a 100% native Rust application powered by `eframe` and `egui` with a `glow` OpenGL/GLES rendering backend. It completely eliminates WebViews across all platforms.
+Rust Player keeps its interface in `index.html`, `playback.js`, and the supporting frontend files. Tauri hosts that interface in the operating system WebView and calls the Rust backend for provider networking, playlist parsing, XMLTV, and native player control.
 
-- **Embedded Video Engine:** High-performance hardware-accelerated video decoding and FBO rendering via dynamically loaded `libmpv` (`mpv_render_context` API). Decoded frames are rendered directly into OpenGL textures and composited inside the native UI rects.
-- **Dynamic Loader (`libloading`):** Automatically locates and loads `libmpv-2.dll` / `libmpv.2.dylib` / `libmpv.so` at runtime from application resource folders or system paths. No build-time C library linking required.
-- **Cross-Platform GL Loader (`gl_loader`):** Custom dynamic OpenGL/GLES proc address resolution across Windows (`wglGetProcAddress`), macOS (`OpenGL.framework`), Linux (`glXGetProcAddressARB`), and Android/Fire TV (`eglGetProcAddress`).
-- **Multi-View Grid:** Run 2 or 4 simultaneous live streams in an in-app grid with independent audio muting and hardware-accelerated FBO targets per slot.
-- **Low-Stutter IPTV Tuning:** Built-in copy-back hardware decoding (`hwdec=auto-copy` / `mediacodec-copy`), aggressive stream caching (`cache=yes`, `demuxer-max-bytes=64M`), and vsync synchronization.
+- **Rust backend:** Tauri commands handle Xtream and Stalker requests, M3U parsing, XMLTV, and the local stream proxy.
+- **Native playback:** Windows uses Rust to control mpv in the HTML player's video area. macOS and Linux launch the bundled mpv window. Android launches a separate NativeActivity backed by the existing Rust/libmpv player; Tauri passes each playback request in memory.
+- **Small UI runtime:** The app uses the operating system WebView instead of bundling Electron. The video decode path stays out of the WebView when the bundled mpv player is available.
+- **Fallback:** The HTML playback path remains available for development and unsupported playback formats.
 
 ---
 
@@ -35,10 +34,10 @@ Pre-built binaries and `SHA256SUMS.txt` checksums are attached to each release o
 | Platform | Download | Notes |
 | --- | --- | --- |
 | **Firestick / Fire TV** | Downloader code: **`6711683`** | Sideload APK with embedded OpenGL / libmpv support. |
-| **Android & Android TV** | `.apk` (`aarch64`, `armv7`, `x86_64`) | Sideload on phones, tablets, or Android TV. |
-| **Windows** | `.zip` / installer | x64 native Windows binary with bundled `libmpv-2.dll`. |
-| **macOS** | `.tar.gz` / `.dmg` | Native Apple Silicon / Intel binary. |
-| **Linux** | `.tar.gz` / AppImage | Native Linux binary with OpenGL / X11 / Wayland support. |
+| **Android & Android TV** | `.apk` (`aarch64`, `armv7`, `x86_64`) | Native Rust/libmpv runtime is bundled into the matching APK ABI. |
+| **Windows** | NSIS installer | Tauri app with the HTML interface and bundled mpv playback runtime. |
+| **macOS** | `.dmg` | Bundled mpv opens in its native video window. |
+| **Linux** | `.AppImage` / `.deb` | Bundled mpv opens in its native video window. |
 
 ---
 
@@ -57,8 +56,8 @@ Pre-built binaries and `SHA256SUMS.txt` checksums are attached to each release o
 | --- | :---: | :---: | :---: | :---: |
 | License | MIT (open-source) | Proprietary | GPL (open-source) | GPL (open-source) |
 | Price / ads | Free, no ads | Free tier + paid Pro | Free, no ads | Free, no ads |
-| Runtime | Pure Rust (`eframe` + `egui` + `glow`) | Native Android | Native C | Native C++ |
-| WebViews | **Zero (100% Native)** | No | No | No |
+| Runtime | Tauri v2 + HTML/CSS/JS + Rust | Native Android | Native C | Native C++ |
+| UI | System WebView | Native Android | Native | Native |
 | Desktop (Win / macOS / Linux) | Yes | No | Yes | Yes |
 | Android / Android TV / Fire TV | Yes | Yes | Yes | Yes |
 | Xtream Codes / M3U / Stalker | Yes | Yes | M3U only | Via add-on |
@@ -73,17 +72,16 @@ Pre-built binaries and `SHA256SUMS.txt` checksums are attached to each release o
 
 ## Building from Source
 
-To build `rust-player-native` from source:
-
 ```bash
-cd native-player
-cargo build --release
+npm ci
+npm test
+npm run tauri:dev
 ```
 
-Ensure a compatible `libmpv` shared library (`libmpv-2.dll` on Windows, `libmpv.2.dylib` on macOS, `libmpv.so` on Linux) is placed next to the executable or in a `resources/` folder.
+The GitHub Actions workflow is configured to build separate Windows, macOS, Linux, and Android packages. It bundles mpv with desktop packages and native Rust/libmpv libraries with each Android APK ABI. Push to `RUST-PLAYER` to build artifacts, or run the release workflow manually.
 
 ---
 
 ## License
 
-Released under the [MIT License](LICENSE). Uses `eframe`/`egui`, `glow`, `libloading`, and `libmpv`.
+Released under the [MIT License](LICENSE). The Windows installer also bundles mpv and its FFmpeg runtime from the upstream Windows build archive.

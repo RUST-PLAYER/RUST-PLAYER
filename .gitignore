@@ -9,6 +9,7 @@ src-tauri/resources/mpv.exe
 src-tauri/resources/mpv.com
 src-tauri/resources/*.dll
 src-tauri/target/
+native-player/target/
 src-tauri/gen/
 *.jks
 *.keystore

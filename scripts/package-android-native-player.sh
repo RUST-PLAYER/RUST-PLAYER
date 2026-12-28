@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+work="${RUNNER_TEMP:-$(mktemp -d)}/rust-player-mpv-android"
+mkdir -p "$work"
+trap 'rm -rf "$work"' EXIT
+
+git clone --depth 1 https://github.com/mpv-android/mpv-android.git "$work/mpv-android"
+cd "$work/mpv-android/buildscripts"
+if [[ -n "${ANDROID_HOME:-}" ]]; then
+  mkdir -p sdk
+  ln -s "$ANDROID_HOME" sdk/android-sdk-linux
+fi
+./download.sh
+
+for arch in arm64 armv7l x86_64; do
+  ./buildall.sh --arch "$arch" mpv
+done
+
+"$root/scripts/setup-android-player.sh"
+jni="$root/src-tauri/gen/android/app/src/main/jniLibs"
+mkdir -p "$jni"
+
+copy_runtime() {
+  local source_arch="$1" abi="$2" source="$work/mpv-android/buildscripts/prefix/$1/lib/libmpv.so"
+  [[ -f "$source" ]] || { echo "Missing libmpv for $source_arch" >&2; exit 1; }
+  mkdir -p "$jni/$abi"
+  install -m 0755 "$source" "$jni/$abi/libmpv.so"
+  local cxx
+  cxx="$(find "$work/mpv-android/buildscripts/sdk" -name libc++_shared.so -path "*/$abi/*" -print -quit)"
+  if [[ -z "$cxx" ]]; then
+    case "$abi" in
+      arm64-v8a) ndk_abi=aarch64-linux-android ;;
+      armeabi-v7a) ndk_abi=arm-linux-androideabi ;;
+      x86_64) ndk_abi=x86_64-linux-android ;;
+    esac
+    cxx="$(find "$ANDROID_NDK_ROOT" -path "*/$ndk_abi/libc++_shared.so" -print -quit)"
+  fi
+  [[ -n "$cxx" && -f "$cxx" ]] || { echo "Missing libc++_shared for $abi" >&2; exit 1; }
+  install -m 0755 "$cxx" "$jni/$abi/libc++_shared.so"
+}
+
+copy_runtime arm64 arm64-v8a
+copy_runtime armv7l armeabi-v7a
+copy_runtime x86_64 x86_64
+
+cargo install cargo-ndk --locked
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o "$jni" build \
+  --manifest-path "$root/native-player/Cargo.toml" --release
+
+for abi in arm64-v8a armeabi-v7a x86_64; do
+  [[ -f "$jni/$abi/librust_player_native.so" ]] || {
+    echo "Missing Rust native player for $abi" >&2
+    exit 1
+  }
+done
+
+echo "Bundled mpv and Rust playback libraries for three Android ABIs"

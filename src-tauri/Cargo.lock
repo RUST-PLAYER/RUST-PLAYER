@@ -2481,6 +2481,7 @@ version = "1.8.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "jni",
  "quick-xml 0.37.5",
  "regex",
  "reqwest 0.12.28",
