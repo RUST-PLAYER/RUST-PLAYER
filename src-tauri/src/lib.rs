@@ -1159,7 +1159,7 @@ static ANDROID_APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 fn android_mpv_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri::plugin::Builder::new("mpv")
         .setup(|app, api| {
-            let _ = ANDROID_APP_HANDLE.set(app.handle().clone());
+            let _ = ANDROID_APP_HANDLE.set(app.clone());
             let handle = api.register_android_plugin("com.pulse.rustplayer", "MpvPlugin")?;
             app.manage(AndroidMpvState(handle));
             Ok(())
