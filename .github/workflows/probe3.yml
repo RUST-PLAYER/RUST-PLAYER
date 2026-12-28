@@ -1,0 +1,13 @@
+﻿name: Runner probe 3
+on:
+  push:
+    branches: [probe3]
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel, macos-26, macos-latest, macos-15, macos-13, macos-26-large, macos-latest-large]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: uname -a
