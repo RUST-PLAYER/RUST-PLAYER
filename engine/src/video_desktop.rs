@@ -7,6 +7,8 @@
 
 use crate::{VideoFrame, VideoSink};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+#[cfg(target_os = "windows")]
+use std::num::NonZeroIsize;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
