@@ -8,7 +8,7 @@
 use crate::core::{Source, SourceError};
 use crate::{AudioFrame, DecodedFrame, MediaInfo, StreamOptions, VideoFrame};
 use ffmpeg_sys_next as ff;
-use std::ffi::{c_int, c_void, CString};
+use std::ffi::{c_int, CString};
 
 fn err_to_string(code: c_int) -> String {
     let mut buf = [0i8; 128];
@@ -272,7 +272,7 @@ impl Track {
                 w as c_int,
                 h as c_int,
                 ff::AVPixelFormat::AV_PIX_FMT_RGBA,
-                ff::SWS_BILINEAR,
+                ff::SwsFlags::SWS_BILINEAR as c_int,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 std::ptr::null(),

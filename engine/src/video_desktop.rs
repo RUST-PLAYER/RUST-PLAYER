@@ -7,7 +7,7 @@
 
 use crate::{VideoFrame, VideoSink};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use std::num::{NonZeroIsize, NonZeroU32};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 fn rgba_to_rgbx(frame: &VideoFrame) -> Vec<u32> {
