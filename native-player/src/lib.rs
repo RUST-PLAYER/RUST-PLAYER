@@ -1,11 +1,7 @@
 pub mod gl_loader;
 pub mod mobile_window;
-pub mod models;
 pub mod mpv_sys;
 pub mod player;
-pub mod providers;
-pub mod storage;
-pub mod ui;
 
 #[cfg(target_os = "android")]
 #[no_mangle]
@@ -86,7 +82,11 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         eframe::run_native(
             "Rust Player",
             options,
-            Box::new(|cc| Ok(Box::new(ui::RustPlayerApp::new(cc)))),
+            Box::new(|_| {
+                Err(Box::<dyn std::error::Error + Send + Sync>::from(
+                    "No stream URL provided",
+                ))
+            }),
         )
     };
 }

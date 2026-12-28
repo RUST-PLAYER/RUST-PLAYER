@@ -1018,6 +1018,17 @@ mod embedded_player {
             }
         }
     }
+
+    pub fn with_pipe(slot: &str, f: impl FnOnce(&str)) {
+        let pipe = ACTIVE.lock().ok().and_then(|list| {
+            list.iter()
+                .find(|(s, _)| s == slot)
+                .and_then(|(_, p)| p.pipe.clone())
+        });
+        if let Some(pipe) = pipe {
+            f(&pipe);
+        }
+    }
 }
 
 fn cleanup_native_player(app: &tauri::AppHandle) {
@@ -1455,6 +1466,38 @@ fn set_native_player_muted(slot: Option<String>, muted: bool) {
 #[tauri::command]
 fn set_native_player_muted(_slot: Option<String>, _muted: bool) {}
 
+/// Send a raw mpv JSON IPC command to the named slot's pipe (Windows embedded only).
+/// The JS overlay uses this for pause, seek, etc. No-ops on non-Windows / non-embedded.
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), windows))]
+#[tauri::command]
+fn native_player_command(
+    slot: Option<String>,
+    command: Vec<serde_json::Value>,
+) -> Result<(), String> {
+    use std::io::Write;
+    embedded_player::with_pipe(slot.as_deref().unwrap_or("main"), |pipe| {
+        let msg = serde_json::json!({ "command": command });
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(pipe)
+        {
+            let _ = writeln!(file, "{msg}");
+            let _ = file.flush();
+        }
+    });
+    Ok(())
+}
+
+#[cfg(not(all(not(any(target_os = "android", target_os = "ios")), windows)))]
+#[tauri::command]
+fn native_player_command(
+    _slot: Option<String>,
+    _command: Vec<serde_json::Value>,
+) -> Result<(), String> {
+    Ok(())
+}
+
 #[tauri::command]
 fn app_version(app: tauri::AppHandle) -> String {
     app.package_info().version.to_string()
@@ -1772,6 +1815,7 @@ pub fn run() {
             set_native_player_bounds,
             stop_native_player,
             set_native_player_muted,
+            native_player_command,
             http_request,
             stalker_request,
             check_xtream,

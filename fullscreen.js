@@ -11,6 +11,86 @@
 
   let hideTimer = null;
 
+  // --- Native mpv overlay (shown over the embedded HWND on Windows) ---
+  let overlay = null;
+  let paused = false;
+
+  function buildOverlay() {
+    if (overlay) return;
+    overlay = document.createElement('div');
+    overlay.id = 'mpv-overlay';
+    overlay.setAttribute('aria-label', 'Player controls');
+    overlay.style.cssText = [
+      'position:absolute',
+      'inset:auto 0 0 0',
+      'z-index:2000',
+      'display:flex',
+      'align-items:center',
+      'justify-content:center',
+      'gap:12px',
+      'padding:14px 20px',
+      'background:linear-gradient(transparent,rgba(0,0,0,.72))',
+      'opacity:0',
+      'pointer-events:none',
+      'transition:opacity .25s cubic-bezier(.16,1,.3,1)',
+    ].join(';');
+
+    function btn(label, onclick) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.style.cssText = [
+        'background:rgba(255,255,255,.12)',
+        'color:#ededed',
+        'border:1px solid rgba(255,255,255,.18)',
+        'border-radius:6px',
+        'padding:7px 16px',
+        'font-size:13px',
+        'cursor:pointer',
+        'backdrop-filter:blur(4px)',
+      ].join(';');
+      b.addEventListener('mouseenter', () => { b.style.background = 'rgba(255,255,255,.22)'; });
+      b.addEventListener('mouseleave', () => { b.style.background = 'rgba(255,255,255,.12)'; });
+      b.addEventListener('click', onclick);
+      return b;
+    }
+
+    function mpvCmd(command) {
+      const inv = window.__TAURI__?.core?.invoke || window.__TAURI__?.invoke;
+      if (inv) inv('native_player_command', { slot: 'main', command }).catch(() => {});
+    }
+
+    const seekBack = btn('⏮ 10s', () => mpvCmd(['seek', -10, 'relative']));
+    const playPause = btn('⏸ Pause', () => {
+      paused = !paused;
+      playPause.textContent = paused ? '▶ Play' : '⏸ Pause';
+      mpvCmd(['set_property', 'pause', paused]);
+    });
+    const seekFwd = btn('10s ⏭', () => mpvCmd(['seek', 10, 'relative']));
+    const exitBtn = btn('✕ Exit fullscreen', () => exitExpanded());
+
+    exitBtn.style.marginLeft = 'auto';
+
+    overlay.appendChild(seekBack);
+    overlay.appendChild(playPause);
+    overlay.appendChild(seekFwd);
+    overlay.appendChild(exitBtn);
+    side.appendChild(overlay);
+  }
+
+  function showOverlay() {
+    if (!overlay) return;
+    overlay.style.opacity = '1';
+    overlay.style.pointerEvents = 'auto';
+  }
+
+  function hideOverlay() {
+    if (!overlay) return;
+    overlay.style.opacity = '0';
+    overlay.style.pointerEvents = 'none';
+  }
+  // --- end overlay ---
+
   function isExpanded() {
     return side.classList.contains('pulse-expanded');
   }
@@ -25,9 +105,13 @@
   function showControls() {
     if (!isExpanded()) return;
     side.classList.add('controls-visible');
+    showOverlay();
     clearHideTimer();
     hideTimer = setTimeout(() => {
-      if (isExpanded()) side.classList.remove('controls-visible');
+      if (isExpanded()) {
+        side.classList.remove('controls-visible');
+        hideOverlay();
+      }
     }, 10000);
   }
 
@@ -38,6 +122,7 @@
     button.textContent = 'Exit full screen';
     button.setAttribute('aria-pressed', 'true');
     button.focus({ preventScroll: true });
+    buildOverlay();
     showControls();
   }
 
@@ -45,6 +130,7 @@
     if (!isExpanded()) return false;
     clearHideTimer();
     side.classList.remove('pulse-expanded', 'controls-visible');
+    hideOverlay();
     button.textContent = 'Full screen';
     button.setAttribute('aria-pressed', 'false');
     if (!isTv) button.hidden = true;
