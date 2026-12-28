@@ -69,11 +69,11 @@ copy_runtime arm64 arm64-v8a
 copy_runtime armv7l armeabi-v7a
 copy_runtime x86_64 x86_64
 
-# cargo-ndk invokes `cargo metadata` in the current directory, so run from repo root.
-cd "$root"
+# cargo-ndk invokes `cargo metadata` in the current directory, ignoring
+# --manifest-path, so run it from inside the native-player crate.
+cd "$root/native-player"
 cargo install cargo-ndk --locked
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o "$jni" build \
-  --manifest-path "$root/native-player/Cargo.toml" --release
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o "$jni" build --release
 
 for abi in arm64-v8a armeabi-v7a x86_64; do
   [[ -f "$jni/$abi/librust_player_native.so" ]] || {
