@@ -1,3 +1,2 @@
-player/*
-!player/README.txt
-!player/.gitkeep
+*
+!.gitignore

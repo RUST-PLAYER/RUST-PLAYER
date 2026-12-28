@@ -29,7 +29,7 @@ Rust Player keeps its interface in `index.html` and the supporting frontend file
 
 ## Download
 
-Pre-built binaries and `SHA256SUMS.txt` checksums are attached to each release on the [Releases page](https://github.com/djs122/PULSE-PLAYER/releases).
+Pre-built binaries and `SHA256SUMS.txt` checksums are attached to each release on the [Releases page](https://github.com/RUST-PLAYER/RUST-PLAYER/releases).
 
 | Platform | Download | Notes |
 | --- | --- | --- |
