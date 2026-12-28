@@ -6,6 +6,11 @@
 # Scratch paths live under BUILD_ROOT, which CI sets to $RUNNER_TEMP.
 set -euo pipefail
 
+# Keep stdout for the final prefix line only; build output goes to stderr so
+# callers that capture stdout (e.g. CI writing it to $GITHUB_ENV) get just the path.
+exec 3>&1
+exec 1>&2
+
 FFMPEG_TAG="n6.1.1"
 jobs="${MPV_BUILD_JOBS:-4}"
 
@@ -46,4 +51,4 @@ if [[ ! -f "$prefix/lib/libavcodec.a" ]]; then
   )
 fi
 
-echo "$prefix"
+echo "$prefix" >&3

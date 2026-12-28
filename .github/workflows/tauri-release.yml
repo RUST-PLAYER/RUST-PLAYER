@@ -1,4 +1,4 @@
-﻿name: Release Rust Player (Tauri v2)
+name: Release Rust Player (Tauri v2)
 on:
   workflow_dispatch:
   push:
@@ -43,14 +43,30 @@ jobs:
       - name: Build FFmpeg from source (static, via vcpkg)
         shell: pwsh
         run: |
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install ffmpeg:x64-windows-static-md
-        env:
-          VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
+          $candidates = @(
+            $env:VCPKG_INSTALLATION_ROOT,
+            $env:VCPKG_ROOT,
+            "C:\vcpkg",
+            "$env:RUNNER_TEMP\vcpkg"
+          )
+          $vcpkgRoot = $null
+          foreach ($candidate in $candidates) {
+            if ($candidate -and (Test-Path (Join-Path $candidate "vcpkg.exe"))) {
+              $vcpkgRoot = $candidate
+              break
+            }
+          }
+          if (-not $vcpkgRoot) {
+            $vcpkgRoot = Join-Path $env:RUNNER_TEMP "vcpkg"
+            git clone --depth 1 https://github.com/microsoft/vcpkg.git $vcpkgRoot
+            & "$vcpkgRoot\bootstrap-vcpkg.bat" -disableMetrics
+          }
+          "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & "$vcpkgRoot\vcpkg.exe" install ffmpeg:x64-windows-static-md
       - name: Build the playback engine
         shell: pwsh
         run: |
-          $env:FFMPEG_DIR = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md"
-          $env:VCPKG_ROOT = "$env:VCPKG_INSTALLATION_ROOT"
+          $env:FFMPEG_DIR = "$env:VCPKG_ROOT\installed\x64-windows-static-md"
           cargo build --release --features ffmpeg --manifest-path engine/Cargo.toml
           New-Item -ItemType Directory -Force -Path src-tauri/resources/player | Out-Null
           Copy-Item engine\target\release\rustplay.exe src-tauri\resources\player\rustplay.exe

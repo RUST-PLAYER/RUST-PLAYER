@@ -30,6 +30,13 @@ if [[ "$download_ok" -ne 1 ]]; then
   exit 1
 fi
 
+# mbedTLS's Makefile builds static archives without -fPIC, which breaks
+# linking libmpv.so on Android (e.g. R_AARCH64_ADR_PREL_PG_HI21). Force PIC.
+mbedtls_script="$work/mpv-android/buildscripts/scripts/mbedtls.sh"
+if [[ -f "$mbedtls_script" ]] && ! grep -q 'export CFLAGS=.*-fPIC' "$mbedtls_script"; then
+  sed -i 's|^opts=(|export CFLAGS="${CFLAGS:-} -fPIC"\nopts=(|' "$mbedtls_script"
+fi
+
 for arch in arm64 armv7l x86_64; do
   ./buildall.sh --arch "$arch" mpv
 done
