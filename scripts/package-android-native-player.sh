@@ -14,7 +14,21 @@ if [[ -n "${ANDROID_HOME:-}" ]]; then
   mkdir -p sdk
   ln -s "$ANDROID_HOME" sdk/android-sdk-linux
 fi
-./download.sh
+# download.sh fetches mpv/FFmpeg sources over HTTP and can fail transiently
+# (e.g. raw.githubusercontent.com returning 503, wget exit code 8), so retry it.
+download_ok=0
+for attempt in 1 2 3 4 5; do
+  if ./download.sh; then
+    download_ok=1
+    break
+  fi
+  echo "download.sh attempt $attempt failed; retrying in 20s..." >&2
+  sleep 20
+done
+if [[ "$download_ok" -ne 1 ]]; then
+  echo "download.sh failed after 5 attempts" >&2
+  exit 1
+fi
 
 for arch in arm64 armv7l x86_64; do
   ./buildall.sh --arch "$arch" mpv

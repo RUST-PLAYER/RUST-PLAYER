@@ -2,7 +2,7 @@
   "bundle": {
     "macOS": {
       "files": {
-        "Resources/mpv.app": "resources/mpv.app"
+        "Resources/player": "resources/player"
       }
     }
   }

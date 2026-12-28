@@ -722,7 +722,6 @@ struct PlayerBounds {
 #[cfg(all(not(any(target_os = "android", target_os = "ios")), windows))]
 mod embedded_player {
     use super::PlayerBounds;
-    use std::io::Write;
     use std::process::Child;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
@@ -742,7 +741,6 @@ mod embedded_player {
     struct Embedded {
         generation: u64,
         child: Arc<Mutex<Option<Child>>>,
-        pipe: Option<String>,
     }
 
     fn label(slot: &str) -> String {
@@ -757,16 +755,6 @@ mod embedded_player {
             clean
         };
         format!("{PLAYER_PREFIX}{clean}")
-    }
-
-    pub fn pipe_path(slot: &str) -> String {
-        let n = NEXT_GEN.fetch_add(1, Ordering::SeqCst);
-        format!(
-            r"\\.\pipe\rust-player-mpv-{}-{}-{}",
-            std::process::id(),
-            label(slot).trim_start_matches(PLAYER_PREFIX),
-            n
-        )
     }
 
     pub fn container(app: &AppHandle, slot: &str, bounds: &PlayerBounds) -> Result<HWND, String> {
@@ -891,7 +879,7 @@ mod embedded_player {
         }
     }
 
-    pub fn start(app: AppHandle, slot: String, child: Child, pipe: Option<String>) {
+    pub fn start(app: AppHandle, slot: String, child: Child) {
         let generation = NEXT_GEN.fetch_add(1, Ordering::SeqCst);
         let slot_handle = Arc::new(Mutex::new(Some(child)));
         if let Ok(mut list) = ACTIVE.lock() {
@@ -903,7 +891,6 @@ mod embedded_player {
                 Embedded {
                     generation,
                     child: slot_handle.clone(),
-                    pipe,
                 },
             ));
         }
@@ -980,31 +967,21 @@ mod embedded_player {
     }
 
     pub fn set_muted(slot: &str, muted: bool) {
-        let pipe = ACTIVE.lock().ok().and_then(|list| {
-            list.iter()
-                .find(|(s, _)| s == slot)
-                .and_then(|(_, p)| p.pipe.clone())
-        });
-        if let Some(pipe) = pipe {
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&pipe)
-            {
-                let _ = writeln!(file, "{{\"command\":[\"set_property\",\"mute\",{muted}]}}");
-                let _ = file.flush();
-            }
-        }
+        let line = format!("{{\"command\":[\"set_property\",\"mute\",{muted}]}}");
+        write_command(slot, &line);
     }
 
-    pub fn with_pipe(slot: &str, f: impl FnOnce(&str)) {
-        let pipe = ACTIVE.lock().ok().and_then(|list| {
-            list.iter()
-                .find(|(s, _)| s == slot)
-                .and_then(|(_, p)| p.pipe.clone())
-        });
-        if let Some(pipe) = pipe {
-            f(&pipe);
+    /// Sends one raw JSON command line to the player process's stdin.
+    pub fn write_command(slot: &str, line: &str) {
+        use std::io::Write;
+        let Ok(list) = ACTIVE.lock() else { return };
+        let Some((_, player)) = list.iter().find(|(s, _)| s == slot) else { return };
+        let Ok(mut guard) = player.child.lock() else { return };
+        if let Some(child) = guard.as_mut() {
+            if let Some(stdin) = child.stdin.as_mut() {
+                let _ = writeln!(stdin, "{line}");
+                let _ = stdin.flush();
+            }
         }
     }
 }
@@ -1019,7 +996,7 @@ fn cleanup_native_player(app: &tauri::AppHandle) {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-static MPV_PATH: OnceLock<Option<String>> = OnceLock::new();
+static PLAYER_PATH: OnceLock<Option<String>> = OnceLock::new();
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 type NativeMpvChild = Arc<Mutex<Option<Child>>>;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1101,37 +1078,30 @@ fn track_native_mpv(app: tauri::AppHandle, slot: String, child: Child) {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn resolve_mpv(app: &tauri::AppHandle) -> Option<String> {
-    MPV_PATH
+fn resolve_player(app: &tauri::AppHandle) -> Option<String> {
+    PLAYER_PATH
         .get_or_init(|| {
-            let exe_name = if cfg!(windows) { "mpv.exe" } else { "mpv" };
+            let exe_name = if cfg!(windows) { "rustplay.exe" } else { "rustplay" };
             let mut candidates: Vec<std::path::PathBuf> = Vec::new();
             if let Ok(res_dir) = app.path().resource_dir() {
-                // Check bundled mpv in resources/mpv/ subdirectory first
-                candidates.push(res_dir.join("resources").join("mpv").join(exe_name));
-                candidates.push(res_dir.join("resources").join(exe_name));
+                // Bundled playback engine under resources/player/
+                candidates.push(res_dir.join("resources").join("player").join(exe_name));
+                candidates.push(res_dir.join("player").join(exe_name));
                 candidates.push(res_dir.join(exe_name));
-                candidates.push(res_dir.join("mpv").join(exe_name));
-                #[cfg(target_os = "macos")]
-                candidates.push(res_dir.join("mpv.app").join("Contents/MacOS/mpv"));
             }
             #[cfg(debug_assertions)]
             {
+                // Dev builds: workspace target dir and a pre-placed resource.
                 let source_resources =
                     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources");
-                candidates.push(source_resources.join("mpv").join(exe_name));
+                candidates.push(source_resources.join("player").join(exe_name));
                 candidates.push(source_resources.join(exe_name));
-                #[cfg(target_os = "macos")]
-                candidates.push(source_resources.join("mpv.app").join("Contents/MacOS/mpv"));
             }
             if let Ok(exe) = std::env::current_exe() {
                 if let Some(dir) = exe.parent() {
-                    candidates.push(dir.join("resources").join("mpv").join(exe_name));
-                    candidates.push(dir.join("resources").join(exe_name));
+                    candidates.push(dir.join("resources").join("player").join(exe_name));
+                    candidates.push(dir.join("player").join(exe_name));
                     candidates.push(dir.join(exe_name));
-                    candidates.push(dir.join("mpv").join(exe_name));
-                    #[cfg(target_os = "macos")]
-                    candidates.push(dir.join("mpv.app").join("Contents/MacOS/mpv"));
                 }
             }
             for c in candidates {
@@ -1144,19 +1114,12 @@ fn resolve_mpv(app: &tauri::AppHandle) -> Option<String> {
         .clone()
 }
 
-/// Common mpv setup: reconnect options, plus bundled shared libraries on Linux.
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn mpv_command(bin: &str, url: &str) -> Command {
-    let mut mpv = Command::new(bin);
-    mpv.arg("--network-timeout=20");
-    if !url.to_ascii_lowercase().contains(".m3u8") {
-        mpv.arg("--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
-    }
-    #[cfg(target_os = "linux")]
-    if let Some(dir) = std::path::Path::new(bin).parent() {
-        mpv.env("LD_LIBRARY_PATH", dir.join("lib"));
-    }
-    mpv
+/// Launch arguments for the playback engine.
+fn engine_command(bin: &str, url: &str) -> Command {
+    let mut cmd = Command::new(bin);
+    cmd.stdin(std::process::Stdio::piped());
+    cmd.arg(url);
+    cmd
 }
 
 #[tauri::command]
@@ -1167,7 +1130,7 @@ fn player_platform() -> &'static str {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
 fn has_embedded_player(app: tauri::AppHandle) -> bool {
-    resolve_mpv(&app).is_some()
+    resolve_player(&app).is_some()
 }
 
 #[cfg(target_os = "android")]
@@ -1227,7 +1190,7 @@ fn open_native_player(
         embedded_player::stop_slot(&app, &slot_key);
     }
 
-    if let Some(bin) = resolve_mpv(&app) {
+    if let Some(bin) = resolve_player(&app) {
         #[cfg(windows)]
         if want_embed {
             let b = bounds.unwrap_or(PlayerBounds {
@@ -1238,72 +1201,47 @@ fn open_native_player(
             });
             let surface = embedded_player::container(&app, &slot_key, &b)?;
             let id = surface.0 as usize;
-            let pipe = embedded_player::pipe_path(&slot_key);
-            let mut mpv = mpv_command(&bin, &url);
-            mpv.arg("--force-window=yes")
-                .arg("--hwdec=auto")
-                .arg("--background-color=#0a0a0a")
-                .arg("--border=no")
-                .arg("--osc=yes")
-                .arg("--osd-bar=no")
-                .arg("--osd-color=#ededed")
-                .arg(
-                    "--script-opts=osc-layout=bottombar,osc-seekbarstyle=bar,osc-hidetimeout=10000,osc-skip_backward_mbtn_left_down_command=seek -10,osc-skip_forward_mbtn_left_down_command=seek 10",
-                )
-                .arg(format!("--input-ipc-server={pipe}"))
-                .arg(format!("--wid=0x{id:x}"));
+            let mut engine = engine_command(&bin, &url);
+            engine.arg(format!("--wid=0x{id:x}"));
             if start_muted {
-                mpv.arg("--mute=yes");
+                engine.arg("--mute");
             }
             if let Some(ua) = user_agent.as_deref().filter(|s| !s.is_empty()) {
-                mpv.arg(format!("--user-agent={ua}"));
+                engine.arg(format!("--user-agent={ua}"));
             }
             if let Some(r) = referer.as_deref().filter(|s| !s.is_empty()) {
-                mpv.arg(format!("--referrer={r}"));
+                engine.arg(format!("--referrer={r}"));
             }
             if let Some(t) = title.as_deref().filter(|s| !s.is_empty()) {
-                mpv.arg(format!("--title=Rust Player — {t}"));
-            } else {
-                mpv.arg("--title=Rust Player");
+                engine.arg(format!("--title=Rust Player — {t}"));
             }
-            mpv.arg(&url);
-            let child = mpv.spawn().map_err(|error| {
+            let child = engine.spawn().map_err(|error| {
                 embedded_player::stop_slot(&app, &slot_key);
-                format!("Could not start bundled mpv in the embedded video surface: {error}")
+                format!("Could not start the playback engine in the embedded video surface: {error}")
             })?;
-            embedded_player::start(app.clone(), slot_key.clone(), child, Some(pipe));
-            return Ok("mpv-embedded".into());
+            embedded_player::start(app.clone(), slot_key.clone(), child);
+            return Ok("engine-embedded".into());
         }
         #[cfg(not(windows))]
         let _ = (want_embed, bounds, start_muted);
 
-        let mut mpv = mpv_command(&bin, &url);
-        mpv.arg("--force-window=immediate")
-            .arg("--hwdec=auto")
-            .arg("--background-color=#0a0a0a")
-            .arg("--osd-bar=no")
-            .arg("--osd-color=#ededed")
-            .arg("--script-opts=osc-layout=bottombar,osc-seekbarstyle=bar,osc-hidetimeout=10000,osc-skip_backward_mbtn_left_down_command=seek -10,osc-skip_forward_mbtn_left_down_command=seek 10")
-            .arg("--autofit=70%x70%");
+        let mut engine = engine_command(&bin, &url);
         if let Some(ua) = user_agent.as_deref().filter(|s| !s.is_empty()) {
-            mpv.arg(format!("--user-agent={ua}"));
+            engine.arg(format!("--user-agent={ua}"));
         }
         if let Some(r) = referer.as_deref().filter(|s| !s.is_empty()) {
-            mpv.arg(format!("--referrer={r}"));
+            engine.arg(format!("--referrer={r}"));
         }
         if let Some(t) = title.as_deref().filter(|s| !s.is_empty()) {
-            mpv.arg(format!("--title=Rust Player — {t}"));
-        } else {
-            mpv.arg("--title=Rust Player");
+            engine.arg(format!("--title=Rust Player — {t}"));
         }
-        mpv.arg(&url);
-        if let Ok(child) = mpv.spawn() {
+        if let Ok(child) = engine.spawn() {
             track_native_mpv(app.clone(), slot_key, child);
-            return Ok("mpv-window".into());
+            return Ok("engine-window".into());
         }
     }
 
-    Err("The bundled mpv player is missing or could not start. Reinstall Rust Player.".into())
+    Err("The Rust Player playback engine is missing or could not start. Reinstall Rust Player.".into())
 }
 
 #[cfg(target_os = "android")]
@@ -1422,35 +1360,42 @@ fn set_native_player_muted(slot: Option<String>, muted: bool) {
 #[tauri::command]
 fn set_native_player_muted(_slot: Option<String>, _muted: bool) {}
 
-/// Send a raw mpv JSON IPC command to the named slot's pipe (Windows embedded only).
-/// The JS overlay uses this for pause, seek, etc. No-ops on non-Windows / non-embedded.
+/// Send a JSON IPC command to the playback engine's stdin. Works on all
+/// desktop platforms (embedded on Windows, tracked child on macOS/Linux).
 #[cfg(all(not(any(target_os = "android", target_os = "ios")), windows))]
 #[tauri::command]
 fn native_player_command(
     slot: Option<String>,
     command: Vec<serde_json::Value>,
 ) -> Result<(), String> {
-    use std::io::Write;
-    embedded_player::with_pipe(slot.as_deref().unwrap_or("main"), |pipe| {
-        let msg = serde_json::json!({ "command": command });
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(pipe)
-        {
-            let _ = writeln!(file, "{msg}");
-            let _ = file.flush();
-        }
-    });
+    let msg = serde_json::json!({ "command": command });
+    embedded_player::write_command(slot.as_deref().unwrap_or("main"), &msg.to_string());
     Ok(())
 }
 
-#[cfg(not(all(not(any(target_os = "android", target_os = "ios")), windows)))]
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), not(windows)))]
 #[tauri::command]
 fn native_player_command(
-    _slot: Option<String>,
-    _command: Vec<serde_json::Value>,
+    slot: Option<String>,
+    command: Vec<serde_json::Value>,
 ) -> Result<(), String> {
+    use std::io::Write;
+    let msg = serde_json::json!({ "command": command }).to_string();
+    let Some(children) = NATIVE_MPV_CHILDREN.get() else {
+        return Ok(());
+    };
+    if let Ok(active) = children.lock() {
+        if let Some((_, child)) = active.get(slot.as_deref().unwrap_or("main")) {
+            if let Ok(mut guard) = child.lock() {
+                if let Some(process) = guard.as_mut() {
+                    if let Some(stdin) = process.stdin.as_mut() {
+                        let _ = writeln!(stdin, "{msg}");
+                        let _ = stdin.flush();
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 

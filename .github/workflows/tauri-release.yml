@@ -40,11 +40,20 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
       - run: npm ci
-      - name: Bundle mpv playback runtime into Windows installers
+      - name: Build FFmpeg from source (static, via vcpkg)
         shell: pwsh
-        run: ./scripts/bundle-mpv.ps1
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install ffmpeg:x64-windows-static-md
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          VCPKG_ROOT: ${{ env.VCPKG_INSTALLATION_ROOT }}
+      - name: Build the playback engine
+        shell: pwsh
+        run: |
+          $env:FFMPEG_DIR = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows-static-md"
+          $env:VCPKG_ROOT = "$env:VCPKG_INSTALLATION_ROOT"
+          cargo build --release --features ffmpeg --manifest-path engine/Cargo.toml
+          New-Item -ItemType Directory -Force -Path src-tauri/resources/player | Out-Null
+          Copy-Item engine\target\release\rustplay.exe src-tauri\resources\player\rustplay.exe
       - run: npm run tauri:build -- --bundles nsis
       - uses: actions/upload-artifact@v4
         with:
@@ -66,15 +75,21 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
       - run: npm ci
-      - name: Bundle the macOS mpv app runtime
-        run: bash scripts/bundle-mpv-macos.sh
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+      - name: Build FFmpeg from source (static)
+        run: |
+          prefix=$(bash scripts/build-ffmpeg.sh)
+          echo "FFMPEG_DIR=$prefix" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+      - name: Build the playback engine
+        run: |
+          cargo build --release --features ffmpeg --manifest-path engine/Cargo.toml
+          mkdir -p src-tauri/resources/player
+          cp engine/target/release/rustplay src-tauri/resources/player/rustplay
       - name: Allow unsigned build
         run: echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
       - run: npm run tauri:build -- --bundles app,dmg
-      - name: Verify mpv is inside the app
-        run: test -x "src-tauri/target/release/bundle/macos/Rust Player.app/Contents/Resources/mpv.app/Contents/MacOS/mpv"
+      - name: Verify the playback engine is inside the app
+        run: test -x "src-tauri/target/release/bundle/macos/Rust Player.app/Contents/Resources/player/rustplay"
       - uses: actions/upload-artifact@v4
         with:
           name: rust-player-macos
@@ -106,8 +121,16 @@ jobs:
           mkdir -p "$RUNNER_TEMP/meson-bin"
           ln -s "$RUNNER_TEMP/meson-venv/bin/meson" "$RUNNER_TEMP/meson-bin/meson"
           echo "$RUNNER_TEMP/meson-bin" >> "$GITHUB_PATH"
-      - name: Build and bundle the Linux mpv runtime
-        run: MPV_BUILD_JOBS=2 bash scripts/bundle-mpv-linux.sh
+      - name: Build FFmpeg from source (static)
+        run: |
+          prefix=$(bash scripts/build-ffmpeg.sh)
+          echo "FFMPEG_DIR=$prefix" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
+      - name: Build the playback engine
+        run: |
+          cargo build --release --features ffmpeg --manifest-path engine/Cargo.toml
+          mkdir -p src-tauri/resources/player
+          cp engine/target/release/rustplay src-tauri/resources/player/rustplay
       - run: npm run tauri:build -- --bundles appimage,deb
       - uses: actions/upload-artifact@v4
         with:

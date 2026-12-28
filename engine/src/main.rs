@@ -1,0 +1,201 @@
+//! `rustplay` — the Rust Player playback process.
+//!
+//! Usage:
+//!   rustplay [--wid <handle>] [--user-agent <ua>] [--referrer <ref>]
+//!            [--title <t>] [--mute] [--volume <0..100>] <URL>
+//!
+//! Commands arrive as mpv-style JSON lines on stdin; events are JSON lines on
+//! stdout. stdin EOF terminates the process once playback is idle.
+
+use rustplay_engine as engine;
+use rustplay_engine::core::{PlaybackState, Player};
+use rustplay_engine::proto::{parse_line, Command};
+use rustplay_engine::{Args, StreamOptions, VideoSink};
+use std::io::BufRead;
+use std::sync::mpsc;
+
+fn parse_args() -> Args {
+    let mut args = Args::default();
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--wid" => {
+                let v = it.next().unwrap_or_default();
+                let v = v.trim_start_matches("0x");
+                args.wid = u64::from_str_radix(v, 16)
+                    .or_else(|_| v.parse().map(|n: u64| n).map_err(|_| ()))
+                    .ok();
+            }
+            "--user-agent" => args.user_agent = it.next(),
+            "--referrer" => args.referrer = it.next(),
+            "--title" => args.title = it.next(),
+            "--mute" => args.muted = true,
+            "--volume" => {
+                args.volume = it.next().and_then(|v| v.parse().ok());
+            }
+            other if !other.starts_with("--") => args.url = Some(other.to_string()),
+            _ => {}
+        }
+    }
+    args
+}
+
+fn options(args: &Args) -> StreamOptions {
+    StreamOptions {
+        user_agent: args.user_agent.clone(),
+        referer: args.referrer.clone(),
+        network_timeout: std::time::Duration::from_secs(20),
+    }
+}
+
+fn emit(line: &str) {
+    println!("{line}");
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+}
+
+/// Reads stdin, forwarding parsed commands until EOF.
+fn spawn_stdin_thread(tx: mpsc::Sender<Option<Command>>) {
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            match line {
+                Ok(line) => {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    match parse_line(&line) {
+                        Some(cmd) => {
+                            if tx.send(Some(cmd)).is_err() {
+                                return;
+                            }
+                        }
+                        None => tracing::warn!("ignored unrecognised command"),
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = tx.send(None);
+    });
+}
+
+fn run_embedded(args: Args) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let wid = args.wid.ok_or("embedded mode requires --wid")?;
+        let sink: Box<dyn VideoSink> = Box::new(
+            engine::video_desktop::RawSink::new(wid).map_err(|e| format!("embedded surface: {e}"))?,
+        );
+        let mut player = Player::new(sink, options(&args));
+        if let Some(url) = &args.url {
+            player.load(url);
+            if args.muted {
+                player.set_muted(true);
+            }
+            if let Some(v) = args.volume {
+                player.set_volume(v);
+            }
+        }
+
+        let (tx, rx) = mpsc::channel::<Option<Command>>();
+        spawn_stdin_thread(tx);
+        let mut stdin_open = true;
+
+        loop {
+            while let Ok(cmd) = rx.try_recv() {
+                match cmd {
+                    Some(cmd) => {
+                        for event in player.apply(cmd) {
+                            emit(&event.to_json());
+                        }
+                    }
+                    None => stdin_open = false,
+                }
+            }
+            for event in player.poll() {
+                emit(&event.to_json());
+            }
+            if !stdin_open
+                && matches!(
+                    player.state(),
+                    PlaybackState::Idle | PlaybackState::Ended
+                )
+            {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = args;
+        Err("embedded mode is only supported on Windows".into())
+    }
+}
+
+fn run_standalone(args: Args) -> Result<(), String> {
+    use winit::application::ApplicationHandler;
+
+    let event_loop = winit::event_loop::EventLoop::<
+        engine::video_desktop::standalone_support::UserMsg,
+    >::with_user_event()
+    .build()
+    .map_err(|e| format!("event loop: {e}"))?;
+
+    struct Forward(mpsc::Sender<Option<Command>>);
+    // Bridge stdin into the event loop via the proxy.
+    let proxy = event_loop.create_proxy();
+    let (tx, rx) = mpsc::channel::<Option<Command>>();
+    spawn_stdin_thread(tx);
+    std::thread::spawn(move || {
+        while let Ok(msg) = rx.recv() {
+            let msg = match msg {
+                Some(cmd) => {
+                    engine::video_desktop::standalone_support::UserMsg::Command(Box::new(cmd))
+                }
+                None => engine::video_desktop::standalone_support::UserMsg::StdinClosed,
+            };
+            if proxy.send_event(msg).is_err() {
+                return;
+            }
+        }
+    });
+
+    let stdin_open = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let mut app = engine::video_desktop::standalone_support::App {
+        args: args.clone(),
+        stdin_open: stdin_open.clone(),
+        player: None,
+    };
+    event_loop
+        .run_app(&mut app)
+        .map_err(|e| format!("event loop failed: {e}"))
+}
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "warn".into()),
+        )
+        .init();
+
+    let args = parse_args();
+    let result = if args.wid.is_some() {
+        run_embedded(args)
+    } else {
+        #[cfg(target_os = "android")]
+        {
+            let _ = args;
+            Err("standalone window mode is not available on Android".into())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            run_standalone(args)
+        }
+    };
+    if let Err(err) = result {
+        eprintln!("rustplay: {err}");
+        std::process::exit(1);
+    }
+}
