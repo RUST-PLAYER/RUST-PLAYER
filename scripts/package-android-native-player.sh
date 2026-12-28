@@ -41,7 +41,7 @@ for arch in arm64 armv7l x86_64; do
   ./buildall.sh --arch "$arch" mpv
 done
 
-"$root/scripts/setup-android-player.sh"
+bash "$root/scripts/setup-android-player.sh"
 jni="$root/src-tauri/gen/android/app/src/main/jniLibs"
 mkdir -p "$jni"
 
