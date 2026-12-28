@@ -18,12 +18,12 @@
 
 ## Architecture
 
-Rust Player keeps its interface in `index.html`, `playback.js`, and the supporting frontend files. Tauri hosts that interface in the operating system WebView and calls the Rust backend for provider networking, playlist parsing, XMLTV, and native player control.
+Rust Player keeps its interface in `index.html` and the supporting frontend files. Tauri hosts that interface in the operating system WebView and calls the Rust backend for provider networking, playlist parsing, XMLTV, and native player control.
 
 - **Rust backend:** Tauri commands handle Xtream and Stalker requests, M3U parsing, XMLTV, and the local stream proxy.
 - **Native playback:** Windows uses Rust to control mpv in the HTML player's video area. macOS and Linux launch the bundled mpv window. Android launches a separate NativeActivity backed by the existing Rust/libmpv player; Tauri passes each playback request in memory.
-- **Small UI runtime:** The app uses the operating system WebView instead of bundling Electron. The video decode path stays out of the WebView when the bundled mpv player is available.
-- **Fallback:** The HTML playback path remains available for development and unsupported playback formats.
+- **Small UI runtime:** The app uses the operating system WebView instead of bundling Electron. Video is never decoded in the WebView.
+- **No browser playback:** All video goes through the bundled mpv. If it is missing, the app shows an error.
 
 ---
 

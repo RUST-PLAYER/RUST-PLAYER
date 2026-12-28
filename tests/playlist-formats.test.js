@@ -1,7 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { normalizeMac, validateMac, normalizePortalUrl, detectStreamFormat, parseM3U } = require('../playlist-formats');
-const { create } = require('../playback');
 
 test('normalizes and validates Stalker MAC addresses', () => {
   assert.equal(normalizeMac('001a79aabbcc'), '00:1A:79:AA:BB:CC');
@@ -49,45 +48,3 @@ test('parses M3U playlists into live, movies, series and XMLTV guide URL', () =>
   assert.equal(parsed.series.list[0].name, 'My Show S01E02');
 });
 
-test('HTTP-FLV uses mpegts.js flv player and switches to HLS after five failures', t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const handlers = new Map();
-  const v = {
-    src: '', paused: false, currentTime: 0,
-    addEventListener: (k, f) => handlers.set(k, f),
-    removeEventListener: k => handlers.delete(k),
-    removeAttribute() { this.src = ''; },
-    load() {}, pause() {}, play: () => Promise.resolve(),
-    canPlayType: () => ''
-  };
-  const created = [], hlsCreated = [];
-  const mpegts = {
-    isSupported: () => true,
-    Events: { ERROR: 'err' },
-    createPlayer(src) {
-      const p = {
-        src, events: {},
-        on(k, f) { this.events[k] = f; },
-        attachMediaElement() {}, load() {}, destroy() { this.destroyed = true; }
-      };
-      created.push(p);
-      return p;
-    }
-  };
-  const Hls = class {
-    static isSupported() { return true; }
-    static Events = { ERROR: 'err' };
-    constructor() { hlsCreated.push(this); }
-    on() {} loadSource(u) { this.url = u; } attachMedia() {} destroy() { this.destroyed = true; }
-  };
-  const s = create(v, f => 'stream.' + f, { format: 'flv', mpegts, Hls });
-  s.start();
-  assert.equal(created[0].src.type, 'flv');
-  for (const delay of [1000, 2000, 4000, 8000, 8000]) {
-    created.at(-1).events.err();
-    t.mock.timers.tick(delay);
-  }
-  assert.equal(hlsCreated.length, 1);
-  assert.equal(hlsCreated[0].url, 'stream.hls');
-  s.destroy();
-});

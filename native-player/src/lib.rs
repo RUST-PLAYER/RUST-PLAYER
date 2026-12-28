@@ -45,6 +45,17 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         .unwrap_or(false)
     }
 
+    // Must happen before mpv starts. The library handle is intentionally kept.
+    unsafe {
+        type SetJavaVm = unsafe extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void) -> i32;
+        if let Ok(avcodec) = libloading::Library::new("libavcodec.so") {
+            if let Ok(set_vm) = avcodec.get::<SetJavaVm>(b"av_jni_set_java_vm\0") {
+                set_vm(app.vm_as_ptr().cast(), std::ptr::null_mut());
+            }
+            std::mem::forget(avcodec);
+        }
+    }
+
     let request = (|| {
         let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }.ok()?;
         let mut env = vm.attach_current_thread().ok()?;

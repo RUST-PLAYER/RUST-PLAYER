@@ -14,5 +14,12 @@ destination="$root/src-tauri/resources/mpv/mpv"
 [[ -x "$player" ]] || { echo 'mpv-build did not produce a runnable player' >&2; exit 1; }
 mkdir -p "$(dirname "$destination")"
 install -m 0755 "$player" "$destination"
-"$destination" --version >/dev/null
+# Ship the shared libraries mpv links against. glibc, GL and display-server
+# libraries must come from the user's system.
+libs="$(dirname "$destination")/lib"
+rm -rf "$libs" && mkdir -p "$libs"
+ldd "$destination" | awk '$3 ~ /^\// {print $3}' |
+  grep -Ev '/(ld-linux|lib(c|m|dl|rt|pthread|resolv|stdc\+\+|gcc_s|GL|GLX|GLdispatch|EGL|OpenGL|drm|gbm|X11|xcb|wayland-[a-z]+|asound)\.so)' |
+  while read -r lib; do cp -L "$lib" "$libs/"; done
+LD_LIBRARY_PATH="$libs" "$destination" --version >/dev/null
 echo 'Bundled and verified Linux mpv runtime'

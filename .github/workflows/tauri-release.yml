@@ -43,6 +43,8 @@ jobs:
       - name: Bundle mpv playback runtime into Windows installers
         shell: pwsh
         run: ./scripts/bundle-mpv.ps1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - run: npm run tauri:build -- --bundles nsis
       - uses: actions/upload-artifact@v4
         with:
@@ -66,9 +68,13 @@ jobs:
       - run: npm ci
       - name: Bundle the macOS mpv app runtime
         run: bash scripts/bundle-mpv-macos.sh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - name: Allow unsigned build
         run: echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
-      - run: npm run tauri:build -- --bundles dmg
+      - run: npm run tauri:build -- --bundles app,dmg
+      - name: Verify mpv is inside the app
+        run: test -x "src-tauri/target/release/bundle/macos/Rust Player.app/Contents/Resources/mpv.app/Contents/MacOS/mpv"
       - uses: actions/upload-artifact@v4
         with:
           name: rust-player-macos
@@ -93,6 +99,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential git autoconf automake libtool pkg-config python3 python3-dev meson ninja-build cmake yasm nasm libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libasound2-dev libpulse-dev libpipewire-0.3-dev libx11-dev libxext-dev libxv-dev libxss-dev libxpresent-dev libxrandr-dev libxinerama-dev libxcursor-dev libxkbcommon-dev libdrm-dev libgbm-dev libwayland-dev libva-dev libvdpau-dev libass-dev libplacebo-dev libuchardet-dev libbluray-dev libdvdnav-dev libdvdread-dev libarchive-dev libzimg-dev libcdio-paranoia-dev
       - run: npm ci
+      - name: Install a current Meson
+        run: |
+          python3 -m venv "$RUNNER_TEMP/meson-venv"
+          "$RUNNER_TEMP/meson-venv/bin/pip" install 'meson>=1.11,<2'
+          mkdir -p "$RUNNER_TEMP/meson-bin"
+          ln -s "$RUNNER_TEMP/meson-venv/bin/meson" "$RUNNER_TEMP/meson-bin/meson"
+          echo "$RUNNER_TEMP/meson-bin" >> "$GITHUB_PATH"
       - name: Build and bundle the Linux mpv runtime
         run: MPV_BUILD_JOBS=2 bash scripts/bundle-mpv-linux.sh
       - run: npm run tauri:build -- --bundles appimage,deb
@@ -125,10 +138,6 @@ jobs:
           unzip -q "$NDK_ARCHIVE" -d "$RUNNER_TEMP"
           mkdir -p "$ANDROID_HOME/ndk"
           mv "$RUNNER_TEMP/android-ndk-r27" "$ANDROID_HOME/ndk/27.0.12077973"
-      - name: Install Meson 1.11+
-        run: |
-          python3 -m pip install --upgrade pip
-          python3 -m pip install meson>=1.11.0
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
@@ -136,6 +145,13 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
       - run: npm ci
+      - name: Install a current Meson
+        run: |
+          python3 -m venv "$RUNNER_TEMP/meson-venv"
+          "$RUNNER_TEMP/meson-venv/bin/pip" install 'meson>=1.11,<2'
+          mkdir -p "$RUNNER_TEMP/meson-bin"
+          ln -s "$RUNNER_TEMP/meson-venv/bin/meson" "$RUNNER_TEMP/meson-bin/meson"
+          echo "$RUNNER_TEMP/meson-bin" >> "$GITHUB_PATH"
       - name: Initialize Tauri Android and build APK
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
@@ -146,10 +162,33 @@ jobs:
           npm run tauri -- android init --ci
           bash scripts/package-android-native-player.sh
           npm run tauri -- android build --apk --target aarch64 armv7 x86_64
+      - name: Sign APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          ks="$RUNNER_TEMP/release.jks"
+          if [[ -n "$KEYSTORE_B64" ]]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$ks"
+          else
+            echo "::warning::No signing secrets; using a temporary test key (updates will not install over it)"
+            export KEYSTORE_PASSWORD=android KEY_ALIAS=test
+            keytool -genkeypair -keystore "$ks" -storepass android -keypass android -alias test \
+              -keyalg RSA -keysize 2048 -validity 365 -dname "CN=Rust Player Test"
+          fi
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          unsigned="$(find src-tauri/gen/android/app/build/outputs/apk -name '*-unsigned.apk' | head -1)"
+          [[ -n "$unsigned" ]] || { echo 'No APK produced' >&2; exit 1; }
+          mkdir -p dist
+          "$tools/zipalign" -f -p 4 "$unsigned" dist/aligned.apk
+          "$tools/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD \
+            --out dist/rust-player-android.apk dist/aligned.apk
+          rm dist/aligned.apk "$ks"
       - uses: actions/upload-artifact@v4
         with:
           name: rust-player-android
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: dist/rust-player-android.apk
           if-no-files-found: error
 
   publish:

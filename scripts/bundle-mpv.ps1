@@ -1,8 +1,11 @@
 $ErrorActionPreference = 'Stop'
 
+$headers = @{ 'User-Agent' = 'rust-player-build' }
+if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
+
 $release = Invoke-RestMethod `
   -Uri 'https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest' `
-  -Headers @{ 'User-Agent' = 'rust-player-build' }
+  -Headers $headers
 $asset = $release.assets |
   Where-Object { $_.name -match '^mpv-x86_64-\d{8}-git-.*\.7z$' } |
   Select-Object -First 1

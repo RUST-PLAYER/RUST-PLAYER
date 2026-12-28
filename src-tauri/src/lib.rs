@@ -19,8 +19,6 @@ use serde_json::{json, Value};
 use tauri::Emitter;
 #[allow(unused_imports)]
 use tauri::Manager;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
 
 fn client() -> &'static Client {
     static CLIENT: OnceLock<Client> = OnceLock::new();
@@ -712,28 +710,8 @@ async fn xmltv_programmes(
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn find_player_bin(names: &[&str], extra_paths: &[&str]) -> Option<String> {
-    for name in names {
-        if Command::new(name)
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok()
-        {
-            return Some((*name).to_string());
-        }
-    }
-    for path in extra_paths {
-        if std::path::Path::new(path).exists() {
-            return Some((*path).to_string());
-        }
-    }
-    None
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[derive(serde::Deserialize)]
+#[cfg_attr(not(windows), allow(dead_code))]
 struct PlayerBounds {
     x: i32,
     y: i32,
@@ -1161,10 +1139,29 @@ fn resolve_mpv(app: &tauri::AppHandle) -> Option<String> {
                     return Some(c.to_string_lossy().into_owned());
                 }
             }
-            // Don't fall back to system mpv - we bundle it
             None
         })
         .clone()
+}
+
+/// Common mpv setup: reconnect options, plus bundled shared libraries on Linux.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn mpv_command(bin: &str, url: &str) -> Command {
+    let mut mpv = Command::new(bin);
+    mpv.arg("--network-timeout=20");
+    if !url.to_ascii_lowercase().contains(".m3u8") {
+        mpv.arg("--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5");
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(dir) = std::path::Path::new(bin).parent() {
+        mpv.env("LD_LIBRARY_PATH", dir.join("lib"));
+    }
+    mpv
+}
+
+#[tauri::command]
+fn player_platform() -> &'static str {
+    std::env::consts::OS
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1230,14 +1227,6 @@ fn open_native_player(
         embedded_player::stop_slot(&app, &slot_key);
     }
 
-    #[cfg(not(windows))]
-    if want_embed {
-        return Err(
-            "Embedded native video surfaces are not yet supported on this platform.".into(),
-        );
-    }
-
-    // Try mpv first (minimal dark Rust-Player-style window + full FFmpeg HEVC/AC3/EAC3/DTS decoding)
     if let Some(bin) = resolve_mpv(&app) {
         #[cfg(windows)]
         if want_embed {
@@ -1250,7 +1239,7 @@ fn open_native_player(
             let surface = embedded_player::container(&app, &slot_key, &b)?;
             let id = surface.0 as usize;
             let pipe = embedded_player::pipe_path(&slot_key);
-            let mut mpv = Command::new(&bin);
+            let mut mpv = mpv_command(&bin, &url);
             mpv.arg("--force-window=yes")
                 .arg("--hwdec=auto")
                 .arg("--background-color=#0a0a0a")
@@ -1286,9 +1275,9 @@ fn open_native_player(
             return Ok("mpv-embedded".into());
         }
         #[cfg(not(windows))]
-        let _ = &slot_key;
+        let _ = (want_embed, bounds, start_muted);
 
-        let mut mpv = Command::new(bin);
+        let mut mpv = mpv_command(&bin, &url);
         mpv.arg("--force-window=immediate")
             .arg("--hwdec=auto")
             .arg("--background-color=#0a0a0a")
@@ -1309,40 +1298,12 @@ fn open_native_player(
         }
         mpv.arg(&url);
         if let Ok(child) = mpv.spawn() {
-            track_native_mpv(app.clone(), slot_key.clone(), child);
+            track_native_mpv(app.clone(), slot_key, child);
             return Ok("mpv-window".into());
         }
     }
 
-    if want_embed {
-        return Err("Bundled mpv is missing; the embedded video surface cannot start.".into());
-    }
-
-    // Fallback to VLC / IINA if mpv is not installed.
-    let vlc_paths = [
-        r"C:\Program Files\VideoLAN\VLC\vlc.exe",
-        r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe",
-        "/Applications/VLC.app/Contents/MacOS/VLC",
-        "/usr/bin/vlc",
-    ];
-    if let Some(bin) = find_player_bin(&["vlc", "vlc.exe"], &vlc_paths) {
-        let mut vlc = Command::new(bin);
-        if let Some(ua) = user_agent.as_deref().filter(|s| !s.is_empty()) {
-            vlc.arg(format!(":http-user-agent={ua}"));
-        }
-        if let Some(r) = referer.as_deref().filter(|s| !s.is_empty()) {
-            vlc.arg(format!(":http-referrer={r}"));
-        }
-        if let Some(t) = title.as_deref().filter(|s| !s.is_empty()) {
-            vlc.arg(format!(":meta-title={t}"));
-        }
-        vlc.arg(&url);
-        if vlc.spawn().is_ok() {
-            return Ok("vlc".into());
-        }
-    }
-
-    Err("Install mpv (winget install mpv) or VLC for full HEVC/AC3/EAC3/DTS audio & video.".into())
+    Err("The bundled mpv player is missing or could not start. Reinstall Rust Player.".into())
 }
 
 #[cfg(target_os = "android")]
@@ -1380,7 +1341,7 @@ fn open_native_player(
     });
     state
         .0
-        .run_mobile_plugin::<()>("openPlayer", request)
+        .run_mobile_plugin::<Value>("openPlayer", request)
         .map_err(|error| format!("Could not open native Android player: {error}"))?;
     Ok("mpv-embedded".into())
 }
@@ -1438,7 +1399,7 @@ fn stop_native_player(app: tauri::AppHandle, slot: Option<String>) {
 #[cfg(target_os = "android")]
 #[tauri::command]
 fn stop_native_player(state: tauri::State<'_, AndroidMpvState>) {
-    let _ = state.0.run_mobile_plugin::<()>("stopPlayer", json!({}));
+    let _ = state.0.run_mobile_plugin::<Value>("stopPlayer", json!({}));
 }
 
 #[cfg(all(not(any(target_os = "android", target_os = "ios")), not(windows)))]
@@ -1503,297 +1464,6 @@ fn exit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
 
-static PROXY_PORT: OnceLock<u16> = OnceLock::new();
-static FFMPEG_PATH: OnceLock<Option<String>> = OnceLock::new();
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn resolve_ffmpeg(app: &tauri::AppHandle) -> Option<String> {
-    let exe_name = if cfg!(windows) {
-        "ffmpeg.exe"
-    } else {
-        "ffmpeg"
-    };
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(res_dir) = app.path().resource_dir() {
-        candidates.push(res_dir.join("resources").join(exe_name));
-        candidates.push(res_dir.join(exe_name));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("resources").join(exe_name));
-            candidates.push(dir.join(exe_name));
-        }
-    }
-    for c in candidates {
-        if c.exists() {
-            return Some(c.to_string_lossy().into_owned());
-        }
-    }
-    find_player_bin(
-        &[exe_name],
-        &[
-            r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
-            "/opt/homebrew/bin/ffmpeg",
-            "/usr/local/bin/ffmpeg",
-            "/usr/bin/ffmpeg",
-        ],
-    )
-}
-
-#[cfg(any(target_os = "android", target_os = "ios"))]
-fn resolve_ffmpeg(_app: &tauri::AppHandle) -> Option<String> {
-    None
-}
-
-#[tauri::command]
-fn has_ffmpeg(app: tauri::AppHandle) -> bool {
-    FFMPEG_PATH.get_or_init(|| resolve_ffmpeg(&app)).is_some()
-}
-
-fn rewrite_m3u8(body: &str, base: &reqwest::Url, port: u16, ua: &str, referer: &str) -> String {
-    let mut out = String::with_capacity(body.len() + 256);
-    for raw in body.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            out.push_str(raw);
-            out.push('\n');
-            continue;
-        }
-        let resolved = base
-            .join(line)
-            .map(|u| u.to_string())
-            .unwrap_or_else(|_| line.to_string());
-        let mut proxied = format!(
-            "http://127.0.0.1:{port}/stream?url={}",
-            encode_component(&resolved)
-        );
-        if !ua.is_empty() {
-            proxied.push_str("&ua=");
-            proxied.push_str(&encode_component(ua));
-        }
-        if !referer.is_empty() {
-            proxied.push_str("&ref=");
-            proxied.push_str(&encode_component(referer));
-        }
-        out.push_str(&proxied);
-        out.push('\n');
-    }
-    out
-}
-
-async fn handle_proxy_conn(mut socket: TcpStream, port: u16) {
-    let mut buf = [0u8; 8192];
-    let n = match socket.read(&mut buf).await {
-        Ok(n) if n > 0 => n,
-        _ => return,
-    };
-    let req_text = String::from_utf8_lossy(&buf[..n]);
-    let first_line = req_text.lines().next().unwrap_or("");
-    let mut parts = first_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let target = parts.next().unwrap_or("");
-
-    if method == "OPTIONS" {
-        let _ = socket
-            .write_all(b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: *\r\nConnection: close\r\n\r\n")
-            .await;
-        return;
-    }
-    if method != "GET" || !target.starts_with("/stream") {
-        let _ = socket
-            .write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n")
-            .await;
-        return;
-    }
-
-    let parsed_local = match reqwest::Url::parse(&format!("http://127.0.0.1:{port}{target}")) {
-        Ok(u) => u,
-        Err(_) => {
-            let _ = socket
-                .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
-                .await;
-            return;
-        }
-    };
-
-    let mut stream_url = String::new();
-    let mut ua = String::new();
-    let mut referer = String::new();
-    let mut transcode = String::new();
-    for (k, v) in parsed_local.query_pairs() {
-        match k.as_ref() {
-            "url" => stream_url = v.into_owned(),
-            "ua" => ua = v.into_owned(),
-            "ref" => referer = v.into_owned(),
-            "transcode" => transcode = v.into_owned(),
-            _ => {}
-        }
-    }
-
-    let parsed_remote = match reqwest::Url::parse(&stream_url) {
-        Ok(u) if matches!(u.scheme(), "http" | "https") => u,
-        _ => {
-            let _ = socket
-                .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
-                .await;
-            return;
-        }
-    };
-
-    // Transcode incompatible audio (AC3/E-AC3/DTS -> AAC) while copying video untouched when requested.
-    if transcode == "aac" {
-        if let Some(Some(ffmpeg_bin)) = FFMPEG_PATH.get() {
-            let mut cmd = tokio::process::Command::new(ffmpeg_bin);
-            #[cfg(windows)]
-            cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-            cmd.arg("-hide_banner")
-                .arg("-loglevel")
-                .arg("error")
-                .arg("-fflags")
-                .arg("+genpts+discardcorrupt")
-                .arg("-reconnect")
-                .arg("1")
-                .arg("-reconnect_streamed")
-                .arg("1")
-                .arg("-reconnect_delay_max")
-                .arg("5");
-            if !ua.is_empty() {
-                cmd.arg("-user_agent").arg(&ua);
-            }
-            if !referer.is_empty() {
-                cmd.arg("-headers").arg(format!("Referer: {referer}\r\n"));
-            }
-            cmd.arg("-i")
-                .arg(&stream_url)
-                .arg("-map")
-                .arg("0:v:0?")
-                .arg("-map")
-                .arg("0:a:0?")
-                .arg("-c:v")
-                .arg("copy")
-                .arg("-c:a")
-                .arg("aac")
-                .arg("-ac")
-                .arg("2")
-                .arg("-b:a")
-                .arg("192k")
-                .arg("-f")
-                .arg("mpegts")
-                .arg("-muxdelay")
-                .arg("0")
-                .arg("pipe:1")
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null());
-
-            if let Ok(mut child) = cmd.spawn() {
-                if let Some(mut stdout) = child.stdout.take() {
-                    let hdr = b"HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n";
-                    if socket.write_all(hdr).await.is_ok() {
-                        let mut chunk = [0u8; 32768];
-                        loop {
-                            match stdout.read(&mut chunk).await {
-                                Ok(0) | Err(_) => break,
-                                Ok(read_n) => {
-                                    if socket.write_all(&chunk[..read_n]).await.is_err() {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-                return;
-            }
-        }
-    }
-
-    let mut req = client()
-        .get(parsed_remote.clone())
-        .timeout(Duration::from_secs(30));
-    if !ua.is_empty() {
-        req = req.header("User-Agent", &ua);
-    }
-    if !referer.is_empty() {
-        req = req.header("Referer", &referer);
-    }
-
-    let mut resp = match req.send().await {
-        Ok(r) => r,
-        Err(_) => {
-            let _ = socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n").await;
-            return;
-        }
-    };
-
-    let status = resp.status();
-    if !status.is_success() {
-        let header = format!(
-            "HTTP/1.1 {} {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
-            status.as_u16(),
-            status.canonical_reason().unwrap_or("Error")
-        );
-        let _ = socket.write_all(header.as_bytes()).await;
-        return;
-    }
-
-    let content_type = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream")
-        .to_string();
-    let is_hls = content_type.to_ascii_lowercase().contains("mpegurl")
-        || parsed_remote.path().to_ascii_lowercase().ends_with(".m3u8");
-
-    if is_hls {
-        if let Ok(text) = resp.text().await {
-            let rewritten = rewrite_m3u8(&text, &parsed_remote, port, &ua, &referer);
-            let header = format!(
-                "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                rewritten.len()
-            );
-            let _ = socket.write_all(header.as_bytes()).await;
-            let _ = socket.write_all(rewritten.as_bytes()).await;
-        }
-        return;
-    }
-
-    let header = format!(
-        "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n"
-    );
-    if socket.write_all(header.as_bytes()).await.is_err() {
-        return;
-    }
-    while let Ok(Some(chunk)) = resp.chunk().await {
-        if socket.write_all(&chunk).await.is_err() {
-            break;
-        }
-    }
-}
-
-#[tauri::command]
-async fn start_stream_proxy(app: tauri::AppHandle) -> Result<u16, String> {
-    FFMPEG_PATH.get_or_init(|| resolve_ffmpeg(&app));
-    if let Some(&port) = PROXY_PORT.get() {
-        return Ok(port);
-    }
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .map_err(|e| format!("Failed to start stream proxy: {e}"))?;
-    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let _ = PROXY_PORT.set(port);
-    tauri::async_runtime::spawn(async move {
-        loop {
-            if let Ok((socket, _)) = listener.accept().await {
-                tauri::async_runtime::spawn(handle_proxy_conn(socket, port));
-            }
-        }
-    });
-    Ok(port)
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -1803,9 +1473,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_version,
             exit_app,
-            has_ffmpeg,
             has_embedded_player,
-            start_stream_proxy,
+            player_platform,
             open_native_player,
             set_native_player_bounds,
             stop_native_player,

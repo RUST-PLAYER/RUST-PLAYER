@@ -123,6 +123,8 @@
     button.setAttribute('aria-pressed', 'true');
     button.focus({ preventScroll: true });
     buildOverlay();
+    paused = false;
+    if (overlay.children[1]) overlay.children[1].textContent = '⏸ Pause';
     showControls();
   }
 

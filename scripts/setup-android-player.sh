@@ -23,6 +23,7 @@ if name not in text:
             android:name="com.pulse.rustplayer.MpvNativeActivity"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:exported="false"
+            android:process=":player"
             android:theme="@android:style/Theme.Material.NoActionBar">
             <meta-data android:name="android.app.lib_name" android:value="rust_player_native" />
         </activity>

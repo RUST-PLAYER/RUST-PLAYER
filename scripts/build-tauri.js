@@ -8,7 +8,6 @@ fs.mkdirSync(out, { recursive: true });
 const directAssets = [
   'guide.js',
   'fullscreen.js',
-  'playback.js',
   'playlist-check.js',
   'playlist-formats.js',
   'logo.svg',
@@ -22,8 +21,6 @@ for (const file of directAssets) {
 }
 
 const vendorAssets = [
-  'node_modules/hls.js/dist/hls.min.js',
-  'node_modules/mpegts.js/dist/mpegts.js',
   'node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2',
   'node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-500-normal.woff2',
   'node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2'

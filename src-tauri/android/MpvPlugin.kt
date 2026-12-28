@@ -41,7 +41,9 @@ class MpvPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun stopPlayer(invoke: Invoke) {
-        MpvNativeActivity.current?.finish()
+        activity.sendBroadcast(
+            Intent(MpvNativeActivity.ACTION_STOP).setPackage(activity.packageName)
+        )
         invoke.resolve(JSObject())
     }
 }

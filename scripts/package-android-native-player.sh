@@ -6,7 +6,9 @@ work="${RUNNER_TEMP:-$(mktemp -d)}/rust-player-mpv-android"
 mkdir -p "$work"
 trap 'rm -rf "$work"' EXIT
 
-git clone --depth 1 https://github.com/mpv-android/mpv-android.git "$work/mpv-android"
+git init -q "$work/mpv-android"
+git -C "$work/mpv-android" fetch -q --depth 1 https://github.com/mpv-android/mpv-android.git 1a43d487d24f9512c4051f73a1475856c67ad9ac
+git -C "$work/mpv-android" checkout -q FETCH_HEAD
 cd "$work/mpv-android/buildscripts"
 if [[ -n "${ANDROID_HOME:-}" ]]; then
   mkdir -p sdk
@@ -26,7 +28,8 @@ copy_runtime() {
   local source_arch="$1" abi="$2" source="$work/mpv-android/buildscripts/prefix/$1/lib/libmpv.so"
   [[ -f "$source" ]] || { echo "Missing libmpv for $source_arch" >&2; exit 1; }
   mkdir -p "$jni/$abi"
-  install -m 0755 "$source" "$jni/$abi/libmpv.so"
+  # libmpv depends on the shared FFmpeg libraries built next to it.
+  install -m 0755 "$(dirname "$source")"/*.so "$jni/$abi/"
   local cxx
   cxx="$(find "$work/mpv-android/buildscripts/sdk" -name libc++_shared.so -path "*/$abi/*" -print -quit)"
   if [[ -z "$cxx" ]]; then
@@ -54,6 +57,12 @@ for abi in arm64-v8a armeabi-v7a x86_64; do
     echo "Missing Rust native player for $abi" >&2
     exit 1
   }
+done
+
+for abi in arm64-v8a armeabi-v7a x86_64; do
+  for lib in mpv avcodec avformat avutil avfilter swresample swscale; do
+    [[ -f "$jni/$abi/lib$lib.so" ]] || { echo "Missing lib$lib.so for $abi" >&2; exit 1; }
+  done
 done
 
 echo "Bundled mpv and Rust playback libraries for three Android ABIs"

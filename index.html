@@ -216,6 +216,7 @@ body.native-mpv #quick-actions{display:flex!important}
   header{padding:6px 8px}
   .hdr-r,.tabs{min-width:0}
 }
+#v,.multi-surface{aspect-ratio:16/9}
 </style></head><body>
 <svg width="0" height="0" style="position:absolute"><symbol id="mark" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0a0a0a"/><rect x=".5" y=".5" width="63" height="63" rx="13.5" fill="none" stroke="#262626"/><path d="M8 34h9l4-12 7 24 4-12h8" fill="none" stroke="var(--acc)" stroke-width="3.25" stroke-linecap="round" stroke-linejoin="round"/><path d="M44 22l14 12-14 12z" fill="var(--acc)"/></symbol></svg>
 <section id="pl" class="screen hide"><button type="button" class="corner" data-go="home" tabindex="-1" aria-label="Home"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><use href="#mark"/></svg></button><div class="plw"><div class="pll"><div class="brand"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><use href="#mark"/></svg>Rust Player</div><p class="note">A player for Xtream Codes services. It includes no channels, movies or subscriptions.</p></div><div class="plr"><div class="lab">playlists</div><div class="check-row"><span id="check-summary" role="status"></span><button id="retry-check" type="button">Check again</button></div><div id="pgrid"></div></div></div></section>
@@ -224,7 +225,7 @@ body.native-mpv #quick-actions{display:flex!important}
 <section id="app" class="hide">
 <header><div class="hdr-l"><button type="button" id="hm" tabindex="-1" aria-label="Home"><svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><use href="#mark"/></svg></button></div><div class="tabs"><button class="tab on" data-t="live">Live TV</button><button class="tab" data-t="vod">Movies</button><button class="tab" data-t="series">Series</button></div><div class="hdr-r"><input id="q" placeholder="Search"><button data-go="home">Home</button></div></header>
 <main><nav id="cats"></nav><div id="list" class="live"></div>
-<aside id="side"><div class="multi-tools" id="multi-tools" hidden><button id="multi-toggle" type="button">Multi-view</button><label id="multi-size" hidden>Views <select id="multi-count"><option value="2">2</option><option value="4">4</option></select></label><span id="multi-help" hidden>Select a view, then choose a channel.</span></div><video id="v" controls></video><div id="play-status" role="status" hidden></div><div class="tile-actions" id="quick-actions" hidden><button id="btn-mute" type="button">Mute</button><button id="btn-full" type="button">Full screen</button><button id="btn-mpv" type="button" hidden>Open in mpv</button></div><div id="multi-grid" hidden></div><button id="tv-fullscreen" type="button" hidden>Full screen</button><div id="nfo"><div class="msg">Pick something to watch.</div></div></aside></main>
+<aside id="side"><div class="multi-tools" id="multi-tools" hidden><button id="multi-toggle" type="button">Multi-view</button><label id="multi-size" hidden>Views <select id="multi-count"><option value="2">2</option><option value="4">4</option></select></label><span id="multi-help" hidden>Select a view, then choose a channel.</span></div><div id="v"></div><div id="play-status" role="status" hidden></div><div class="tile-actions" id="quick-actions" hidden><button id="btn-mute" type="button">Mute</button><button id="btn-full" type="button">Full screen</button></div><div id="multi-grid" hidden></div><button id="tv-fullscreen" type="button" hidden>Full screen</button><div id="nfo"><div class="msg">Pick something to watch.</div></div></aside></main>
 </section>
 <div id="catalog-load" hidden><div id="catalog-card"><h1>Loading your playlist</h1><p class="catalog-state">Downloading your provider’s catalog</p><div id="catalog-rows" role="status" aria-live="polite"></div><div class="row" id="catalog-buttons" hidden><button id="catalog-retry">Retry failed lists</button><button id="catalog-continue" class="pri">Continue</button></div></div></div>
 <div id="dlg" class="hide"></div>
@@ -238,10 +239,7 @@ body.native-mpv #quick-actions{display:flex!important}
 <label for="f-guide">XMLTV guide URL (optional)</label><input id="f-guide" type="url" placeholder="https://example.com/guide.xml"></div>
 <div id="f-group-stalker" hidden><label for="f-mac">MAC address</label><input id="f-mac" placeholder="00:1A:79:XX:XX:XX" autocomplete="off"></div>
 <div id="err"></div><div class="row"><button id="cancel">Cancel</button><button class="pri" id="go">Save and connect</button></div></div></div>
-<script src="node_modules/hls.js/dist/hls.min.js"></script>
-<script src="node_modules/mpegts.js/dist/mpegts.js"></script>
 <script src="guide.js"></script>
-<script src="playback.js"></script>
 <script src="playlist-check.js"></script>
 <script src="playlist-formats.js"></script>
 <script>
@@ -497,7 +495,7 @@ async function loadCatalog(){
  }
  await run();
 }
-async function setTab(t){if(t!=='live'){closeMulti();stop()}tab=t;$('#multi-tools').hidden=t!=='live';cat='all';query='';$('#q').value='';
+async function setTab(t){if(t!=='live'){closeMulti();stop()}tab=t;$('#multi-tools').hidden=t!=='live'||playerOs!=='windows';cat='all';query='';$('#q').value='';
  document.querySelectorAll('.tab').forEach(b=>b.classList.toggle('on',b.dataset.t===t));
  $('#list').innerHTML='<div class="msg">Loading…</div>';
  try{if(!cache[t]){
@@ -588,37 +586,15 @@ async function openSeries(s){const L=$('#list');L.className='poster';L.innerHTML
   L.innerHTML=h;const p=j.info&&j.info.plot;if(p)info({title:s.name,desc:p})}
  catch(e){L.innerHTML='<div class="msg">Could not load episodes.</div>'}}
 
-let single=null,selectedLive=null,multi=null,vodTimer=null,vodRun=0;
+let selectedLive=null,multi=null;
 function stop(){
- vodRun++;if(vodTimer!=null){clearTimeout(vodTimer);vodTimer=null}
  stopNativePlayer();
- if(single){single.destroy();single=null}
- v.onplaying=v.onerror=v.onwaiting=null;v.pause();v.removeAttribute('src');v.load();
  $('#play-status').hidden=$('#quick-actions').hidden=true;selectedLive=null;
 }
 function info(o){$('#nfo').innerHTML=`<div class="ih">${o.img?`<img class="lg" src="${esc(o.img)}" onerror="this.remove()">`:''}<h3>${esc(o.title)}</h3></div><div class="d">${esc(o.desc||'')}</div>`}
 function playUrl(u,live,meta){
  stop();info(meta||{title:''});
- if(embeddedAvailable){startNativePlayback(u,null,meta?.title||'');return}
- const run=vodRun,st=$('#play-status');st.hidden=false;st.textContent='Loading…';
- let failures=0,lastTime=0;
- const retry=()=>{
-  if(run!==vodRun)return;
-  failures++;
-  if(failures>5){st.textContent='Stream unavailable';info({title:meta?.title||'',desc:'This stream could not be played. The format may be unsupported (try another title) or the server refused the connection.'});return}
-  st.textContent='Reconnecting · '+failures+'/5';
-  vodTimer=setTimeout(()=>{
-   vodTimer=null;if(run!==vodRun)return;
-   const resume=lastTime;
-   v.src=u;
-   if(resume>1)v.addEventListener('loadedmetadata',()=>{if(run===vodRun)try{v.currentTime=resume}catch{}},{once:true});
-   v.play().catch(()=>{});
-  },Math.min(8000,1000*2**(failures-1)));
- };
- v.onplaying=()=>{if(run===vodRun){st.textContent='Playing';if(v.currentTime>0)lastTime=v.currentTime;failures=0}};
- v.onwaiting=()=>{if(run===vodRun)st.textContent='Buffering…'};
- v.onerror=()=>{if(run===vodRun){lastTime=v.currentTime||lastTime;retry()}};
- v.src=u;v.play().catch(()=>{});
+ startNativePlayback(u,streamHeaders(),meta?.title||'',{isLive:false});
 }
 let VER='',guideFor=null,rec=0,nq=[],run=0;const np={};
 const fmtT=s=>new Date(s*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:localStorage.getItem('pulse_12')==='1'});
@@ -658,7 +634,6 @@ function liveInfo(x){
  $('#epg').insertAdjacentHTML('beforebegin','<h4 class="guide-title">Channel guide</h4>');
  guideFor=x.stream_id;guide(x);
 }
-let streamProxyPort=0,hasBundledFfmpeg=false;
 function streamHeaders(){
  const h={};
  const ua=(localStorage.getItem('pulse_ua')||'').trim();
@@ -667,15 +642,7 @@ function streamHeaders(){
  if(ref)h['Referer']=ref;
  return Object.keys(h).length?h:null;
 }
-function buildProxyUrl(raw,headers,transcode=''){
- if(!streamProxyPort||!/^https?:\/\//i.test(raw))return raw;
- const q=new URLSearchParams({url:raw});
- if(headers?.['User-Agent'])q.set('ua',headers['User-Agent']);
- if(headers?.['Referer'])q.set('ref',headers['Referer']);
- if(transcode)q.set('transcode',transcode);
- return `http://127.0.0.1:${streamProxyPort}/stream?${q.toString()}`;
-}
-let embeddedAvailable=false;
+let playerOs='';
 let nativePlayers=new Map(),nativeRuns=new Map(),nativeSyncRaf=0,nativeEventsBound=false;
 function bumpNativeRun(slot){const n=(nativeRuns.get(slot)||0)+1;nativeRuns.set(slot,n);return n}
 function stopNativeSlot(slot='main'){
@@ -710,7 +677,7 @@ function onNativeClosed(ev){
  if(slot==='main'){
   document.body.classList.remove('native-mpv');
   $('#tv-fullscreen').hidden=true;$('#quick-actions').hidden=true;
-  selectedLive=null;v.pause();
+  selectedLive=null;
   const s=$('#play-status');if(s){s.hidden=false;s.textContent='Native player closed'}
   $('#quick-actions').hidden=true;
  }else if(multi){
@@ -727,7 +694,6 @@ function bindNativeEvents(){
 }
 async function startNativePlayback(url,headers,title,opts={}){
  const inv=tauriCore();
- if(!inv)return false;
  const slot=opts.slot||'main',el=opts.el||v,main=slot==='main';
  stopNativeSlot(slot);
  const run=bumpNativeRun(slot);
@@ -735,6 +701,7 @@ async function startNativePlayback(url,headers,title,opts={}){
   if(main){const s=$('#play-status');if(s){s.hidden=false;s.textContent=m}$('#quick-actions').hidden=true}
   else if(opts.statusEl)opts.statusEl.textContent=m;
  };
+ if(!inv){setStatus('Playback needs the Rust Player app.');return false}
  setStatus('Starting native player…');
  const b=boundsOf(el);
  try{
@@ -748,7 +715,8 @@ async function startNativePlayback(url,headers,title,opts={}){
    return true;
   }
   if(main&&mode==='mpv-window')document.body.classList.add('native-mpv');
-  setStatus(mode==='vlc'?'Playing in native VLC window':'Playing in native mpv window');
+  setStatus('Playing in native mpv window');
+  if(main)$('#quick-actions').hidden=true;
   return true;
  }catch(err){
   if(nativeRuns.get(slot)!==run)return true;
@@ -756,71 +724,22 @@ async function startNativePlayback(url,headers,title,opts={}){
   return true;
  }
 }
-function tryNativeFallback(rawUrl,headers,title){
- const inv=tauriCore();
- if(!inv)return;
- inv('open_native_player',{url:rawUrl,userAgent:headers?.['User-Agent']||null,referer:headers?.['Referer']||null,title:title||null,embedded:false,bounds:null,slot:'main'})
-  .then(mode=>{v.pause();const s=$('#play-status');if(s){s.hidden=false;s.textContent=mode==='vlc'?'Playing in native VLC window':'Playing in native mpv viewer'}})
-  .catch(err=>{const s=$('#play-status');if(s){s.hidden=false;s.textContent=String(err||'Playback error')}});
-}
+function liveUrl(x){const f=liveFormat();return x.direct_url||mediaUrl('live',x.stream_id,f==='hls'?'m3u8':f)}
 function liveFormat(){const v=localStorage.getItem('pulse_fmt');return v==='ts'||v==='flv'?v:'hls'}
-function liveSession(video,x,status,forceAac=false){
- const headers=streamHeaders();
- let switchedToAac=forceAac;
- const onCodec=(raw,h)=>{
-  if(!switchedToAac&&streamProxyPort&&hasBundledFfmpeg&&video===v&&selectedLive===x){
-   switchedToAac=true;
-   if(single){single.destroy();single=null}
-   status('Transcoding audio (AC3 → AAC)…');
-   single=liveSession(video,x,status,true);
-   single.start();
-   return;
-  }
-  tryNativeFallback(raw,h,x.name);
- };
- const opts={
-  headers,
-  proxyUrl:forceAac?((raw,h)=>buildProxyUrl(raw,h,'aac')):(streamProxyPort&&headers?buildProxyUrl:null),
-  onCodecFallback:onCodec,
-  onStatus:status
- };
- if(forceAac){
-  const raw=x.direct_url||mediaUrl('live',x.stream_id,liveFormat()==='hls'?'m3u8':liveFormat()==='flv'?'flv':'ts');
-  return PulsePlayback.create(video,()=>raw,{...opts,format:'ts',fixedFormat:true});
- }
- if(x.direct_url){
-  const fmt=PulseFormats.detectStreamFormat(x.direct_url,liveFormat());
-  return PulsePlayback.create(video,()=>x.direct_url,{...opts,format:fmt,fixedFormat:true});
- }
- return PulsePlayback.create(video,f=>mediaUrl('live',x.stream_id,f==='hls'?'m3u8':f==='flv'?'flv':'ts'),
-  {...opts,format:liveFormat()});
-}
-function isTvUi(){return document.documentElement.classList.contains('tv') || /AFT[A-Z0-9]+|Android TV|GoogleTV|Fire TV|SmartTV|PulseTV/i.test(navigator.userAgent)}
 function playLive(x){
- stop();selectedLive=x;liveInfo(x);v.muted=false;if(!v.volume)v.volume=1;
- if(embeddedAvailable){
-  const u=x.direct_url||mediaUrl('live',x.stream_id,liveFormat()==='hls'?'m3u8':liveFormat()==='flv'?'flv':'ts');
-  startNativePlayback(u,streamHeaders(),x.name);
-  return;
- }
- const s=$('#play-status');s.hidden=$('#quick-actions').hidden=false;
- $('#btn-mute').textContent='Mute';
- $('#btn-mpv').hidden=!tauriCore()||isTvUi();
- single=liveSession(v,x,t=>{s.textContent=t});single.start();
+ stop();selectedLive=x;liveInfo(x);$('#btn-mute').dataset.muted='false';$('#btn-mute').textContent='Mute';
+ startNativePlayback(liveUrl(x),streamHeaders(),x.name);
 }
 $('#btn-mute').onclick=()=>{
- if(nativePlayers.has('main')){
-  const muted=$('#btn-mute').dataset.muted!=='true';
-  $('#btn-mute').dataset.muted=String(muted);$('#btn-mute').textContent=muted?'Unmute':'Mute';
-  tauriCore()?.('set_native_player_muted',{slot:'main',muted}).catch(()=>{});return;
- }
- v.muted=!v.muted;$('#btn-mute').textContent=v.muted?'Unmute':'Mute'
+ if(!nativePlayers.has('main'))return;
+ const muted=$('#btn-mute').dataset.muted!=='true';
+ $('#btn-mute').dataset.muted=String(muted);$('#btn-mute').textContent=muted?'Unmute':'Mute';
+ tauriCore()?.('set_native_player_muted',{slot:'main',muted}).catch(()=>{});
 };
-$('#btn-full').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen();else v.requestFullscreen?.()};
-$('#btn-mpv').onclick=()=>{if(!selectedLive)return;const u=selectedLive.direct_url||mediaUrl('live',selectedLive.stream_id,liveFormat()==='hls'?'m3u8':liveFormat()==='flv'?'flv':'ts');tryNativeFallback(u,streamHeaders(),selectedLive.name)};
+$('#btn-full').onclick=()=>window.PulseEnterExpanded?.();
 function closeMulti(){
  if(!multi)return;
- multi.slots.forEach((slot,i)=>{slot.session?.destroy();slot.video?.pause?.();stopNativeSlot(String(i))});
+ multi.slots.forEach((slot,i)=>{stopNativeSlot(String(i))});
  multi=null;$('#multi-grid').replaceChildren();$('#multi-grid').hidden=true;
  $('#multi-size').hidden=$('#multi-help').hidden=true;$('#multi-toggle').textContent='Multi-view';
  v.hidden=false;
@@ -833,24 +752,16 @@ function selectSlot(i){
 function audioSlot(i){
  if(!multi)return;multi.audio=i;
  multi.slots.forEach((s,j)=>{
-  if(embeddedAvailable){
-   if(s.native)tauriCore()?.('set_native_player_muted',{slot:String(j),muted:j!==i}).catch(()=>{});
-  }else{s.video.muted=j!==i;if(j===i)s.video.volume=1}
+  tauriCore()?.('set_native_player_muted',{slot:String(j),muted:j!==i}).catch(()=>{});
   s.listen.textContent=j===i?'Audio on':'Listen';
  });
 }
 function fillSlot(i,x){
- const s=multi.slots[i];s.session?.destroy();s.session=null;s.native=false;
+ const s=multi.slots[i];
  stopNativeSlot(String(i));
  s.channel=x;s.title.textContent=x?x.name:'Empty view';s.status.textContent='';
  if(!x)return;
- if(embeddedAvailable){
-  s.native=true;
-  const u=x.direct_url||mediaUrl('live',x.stream_id,liveFormat()==='hls'?'m3u8':liveFormat()==='flv'?'flv':'ts');
-  startNativePlayback(u,streamHeaders(),x.name,{slot:String(i),el:s.video,statusEl:s.status,muted:i!==multi.audio});
- }else{
-  s.session=liveSession(s.video,x,t=>s.status.textContent=t);s.session.start();
- }
+ startNativePlayback(liveUrl(x),streamHeaders(),x.name,{slot:String(i),el:s.video,statusEl:s.status,muted:i!==multi.audio});
 }
 function addToMulti(x){
  const i=multi.active;fillSlot(i,x);selectSlot(i);
@@ -870,24 +781,18 @@ $('#multi-toggle').onclick=()=>{
  multi={slots:[],active:0,audio:0,count:2};const grid=$('#multi-grid');grid.hidden=false;
  for(let i=0;i<4;i++){
   const el=document.createElement('div');el.className='multi-tile';
-  const nativeMode=embeddedAvailable;
-  el.innerHTML=`${nativeMode?'<div class="multi-surface"></div>':'<video controls playsinline></video>'}<span class="tile-title">Empty view</span><span class="tile-status" role="status"></span><div class="tile-actions"><button type="button" class="choose">Select</button><button type="button" class="listen">Listen</button><button type="button" class="remove">Remove</button></div>`;
+  el.innerHTML=`<div class="multi-surface"></div><span class="tile-title">Empty view</span><span class="tile-status" role="status"></span><div class="tile-actions"><button type="button" class="choose">Select</button><button type="button" class="listen">Listen</button><button type="button" class="remove">Remove</button></div>`;
   grid.append(el);
-  const s={el,video:el.querySelector(nativeMode?'.multi-surface':'video'),title:el.querySelector('.tile-title'),status:el.querySelector('.tile-status'),select:el.querySelector('.choose'),listen:el.querySelector('.listen'),channel:null,session:null,native:false};
-  if(!nativeMode)s.video.muted=i!==0;multi.slots.push(s);
+  const s={el,video:el.querySelector('.multi-surface'),title:el.querySelector('.tile-title'),status:el.querySelector('.tile-status'),select:el.querySelector('.choose'),listen:el.querySelector('.listen'),channel:null};
+  multi.slots.push(s);
   s.select.onclick=()=>selectSlot(i);s.listen.onclick=()=>audioSlot(i);
   el.querySelector('.remove').onclick=()=>{fillSlot(i,null);selectSlot(i)};
  }
  resizeMulti(2);selectSlot(0);audioSlot(0);if(x){fillSlot(0,x);selectSlot(0);selectSlot(1);liveInfo(x)}
 };
 $('#multi-count').onchange=e=>resizeMulti(Number(e.target.value));
-v.preload='auto';v.ondblclick=()=>document.fullscreenElement?document.exitFullscreen():v.requestFullscreen();
 addEventListener('keydown',e=>{if(['INPUT','BUTTON','SELECT','TEXTAREA'].includes(e.target.tagName)||$('#app').classList.contains('hide'))return;
- if(e.key==='f'&&nativePlayers.has('main')){e.preventDefault();if($('#side').classList.contains('pulse-expanded'))window.PulseExitExpanded?.();else window.PulseEnterExpanded?.();return}
- if(nativePlayers.size)return;
- const video=multi?multi.slots[multi.active].video:v;
- if(e.key==='f'){if(document.fullscreenElement)document.exitFullscreen();else video.requestFullscreen?.()}
- else if(e.key==='m')video.muted=!video.muted;else if(e.key===' '){e.preventDefault();video.paused?video.play().catch(()=>{}):video.pause()}});
+ if(e.key==='f'&&nativePlayers.has('main')){e.preventDefault();if($('#side').classList.contains('pulse-expanded'))window.PulseExitExpanded?.();else window.PulseEnterExpanded?.()}});
 
 function renderSet(){const f=liveFormat(),t=localStorage.getItem('pulse_12')==='1',hasHdr=Boolean((localStorage.getItem('pulse_ua')||'').trim()||(localStorage.getItem('pulse_ref')||'').trim());
  const T=[['pl','Change playlist',''],['guide','Custom XMLTV guide',A?.guideUrl?'Configured':'Optional'],['pin','Parental control',pin()?'PIN on':'Off'],['lang','Live stream format',{hls:'HLS',ts:'MPEG-TS',flv:'HTTP-FLV'}[f]],['headers','Stream headers (UA / Referer)',hasHdr?'Configured':'Default'],
@@ -907,7 +812,7 @@ $('#sgrid').onclick=e=>{const b=e.target.closest('[data-s]');if(!b)return;const 
  }
  if(k==='headers'){
   const ua=localStorage.getItem('pulse_ua')||'',ref=localStorage.getItem('pulse_ref')||'';
-  return dlg('Stream headers',`<p>Optional custom User-Agent or Referer sent via the Rust stream proxy.</p><label for="ua-in">User-Agent</label><input id="ua-in" placeholder="Default" value="${esc(ua)}"><label for="ref-in">Referer</label><input id="ref-in" placeholder="Optional" value="${esc(ref)}">`,'Save',()=>{
+  return dlg('Stream headers',`<p>Optional custom User-Agent or Referer passed to the bundled mpv player.</p><label for="ua-in">User-Agent</label><input id="ua-in" placeholder="Default" value="${esc(ua)}"><label for="ref-in">Referer</label><input id="ref-in" placeholder="Optional" value="${esc(ref)}">`,'Save',()=>{
    localStorage.setItem('pulse_ua',$('#ua-in').value.trim());
    localStorage.setItem('pulse_ref',$('#ref-in').value.trim());
    renderSet()
@@ -932,9 +837,8 @@ $('#sgrid').onclick=e=>{const b=e.target.closest('[data-s]');if(!b)return;const 
 show('pl');checkSaved();
 if(tauriCore()){
  tauriCore()('app_version').then(v=>{VER=v}).catch(()=>{});
- tauriCore()('has_ffmpeg').then(f=>{hasBundledFfmpeg=Boolean(f)}).catch(()=>{});
- tauriCore()('has_embedded_player').then(f=>{embeddedAvailable=Boolean(f);if(embeddedAvailable)document.body.classList.add('native-player-available');bindNativeEvents()}).catch(()=>{});
- tauriCore()('start_stream_proxy').then(p=>{streamProxyPort=p||0}).catch(()=>{});
+ document.body.classList.add('native-player-available');bindNativeEvents();
+ tauriCore()('player_platform').then(os=>{playerOs=os;if(os!=='windows')$('#multi-tools').hidden=true}).catch(()=>{});
 }else if(window.pulse){pulse.version().then(v=>VER=v).catch(()=>{})}
 </script>
 <script src="fullscreen.js"></script></body></html>
