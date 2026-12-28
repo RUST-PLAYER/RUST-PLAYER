@@ -69,6 +69,8 @@ copy_runtime arm64 arm64-v8a
 copy_runtime armv7l armeabi-v7a
 copy_runtime x86_64 x86_64
 
+# cargo-ndk invokes `cargo metadata` in the current directory, so run from repo root.
+cd "$root"
 cargo install cargo-ndk --locked
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o "$jni" build \
   --manifest-path "$root/native-player/Cargo.toml" --release

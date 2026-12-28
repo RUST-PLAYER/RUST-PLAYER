@@ -40,36 +40,22 @@ jobs:
         with:
           workspaces: './src-tauri -> target'
       - run: npm ci
-      - name: Build FFmpeg from source (static, via vcpkg)
+      - name: Download FFmpeg 9.1 (Windows shared build)
         shell: pwsh
         run: |
-          $candidates = @(
-            $env:VCPKG_INSTALLATION_ROOT,
-            $env:VCPKG_ROOT,
-            "C:\vcpkg",
-            "$env:RUNNER_TEMP\vcpkg"
-          )
-          $vcpkgRoot = $null
-          foreach ($candidate in $candidates) {
-            if ($candidate -and (Test-Path (Join-Path $candidate "vcpkg.exe"))) {
-              $vcpkgRoot = $candidate
-              break
-            }
-          }
-          if (-not $vcpkgRoot) {
-            $vcpkgRoot = Join-Path $env:RUNNER_TEMP "vcpkg"
-            git clone --depth 1 https://github.com/microsoft/vcpkg.git $vcpkgRoot
-            & "$vcpkgRoot\bootstrap-vcpkg.bat" -disableMetrics
-          }
-          "VCPKG_ROOT=$vcpkgRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          & "$vcpkgRoot\vcpkg.exe" install ffmpeg:x64-windows-static-md
+          $zip = "$env:RUNNER_TEMP\ffmpeg.zip"
+          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip"
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath "$env:RUNNER_TEMP\ffmpeg" -Force
+          $root = (Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Directory | Select-Object -First 1).FullName
+          "FFMPEG_DIR=$root" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Build the playback engine
         shell: pwsh
         run: |
-          $env:FFMPEG_DIR = "$env:VCPKG_ROOT\installed\x64-windows-static-md"
           cargo build --release --features ffmpeg --manifest-path engine/Cargo.toml
           New-Item -ItemType Directory -Force -Path src-tauri/resources/player | Out-Null
           Copy-Item engine\target\release\rustplay.exe src-tauri\resources\player\rustplay.exe
+          Copy-Item "$env:FFMPEG_DIR\bin\*.dll" src-tauri\resources\player\
       - run: npm run tauri:build -- --bundles nsis
       - uses: actions/upload-artifact@v4
         with:
