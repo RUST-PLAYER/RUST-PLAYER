@@ -84,7 +84,8 @@ fn run_embedded(args: Args) -> Result<(), String> {
     {
         let wid = args.wid.ok_or("embedded mode requires --wid")?;
         let sink: Box<dyn VideoSink> = Box::new(
-            engine::video_desktop::RawSink::new(wid).map_err(|e| format!("embedded surface: {e}"))?,
+            engine::video_desktop::RawSink::new(wid)
+                .map_err(|e| format!("embedded surface: {e}"))?,
         );
         let mut player = Player::new(sink, options(&args));
         if let Some(url) = &args.url {
@@ -115,12 +116,7 @@ fn run_embedded(args: Args) -> Result<(), String> {
             for event in player.poll() {
                 emit(&event.to_json());
             }
-            if !stdin_open
-                && matches!(
-                    player.state(),
-                    PlaybackState::Idle | PlaybackState::Ended
-                )
-            {
+            if !stdin_open && matches!(player.state(), PlaybackState::Idle | PlaybackState::Ended) {
                 return Ok(());
             }
             std::thread::sleep(std::time::Duration::from_millis(8));
@@ -175,8 +171,7 @@ fn run_standalone(args: Args) -> Result<(), String> {
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "warn".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )
         .init();
 

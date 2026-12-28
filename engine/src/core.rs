@@ -2,9 +2,9 @@
 //! video scheduler, and the command surface the IPC layer drives.
 
 use crate::audio::AudioOutput;
-use crate::proto::{Command, Event, PropertyValue, SeekTarget};
 pub use crate::proto::Property;
-use crate::{AudioFrame, MediaInfo, StreamOptions, VideoFrame, BoundedQueue};
+use crate::proto::{Command, Event, PropertyValue, SeekTarget};
+use crate::{AudioFrame, BoundedQueue, MediaInfo, StreamOptions, VideoFrame};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -160,7 +160,9 @@ impl Player {
         self.clock.epoch.fetch_add(1, Ordering::SeqCst);
         self.state = PlaybackState::Idle;
         self.event_tx
-            .send(Event::EndFile { reason: "stop".into() })
+            .send(Event::EndFile {
+                reason: "stop".into(),
+            })
             .ok();
     }
 
@@ -208,10 +210,9 @@ impl Player {
                     .position()
                     .max(self.last_drawn_pts.unwrap_or(0.0)),
             ),
-            SeekTarget::AbsolutePercent(p) => self
-                .media
-                .duration
-                .map(|d| (p / 100.0).clamp(0.0, 1.0) * d),
+            SeekTarget::AbsolutePercent(p) => {
+                self.media.duration.map(|d| (p / 100.0).clamp(0.0, 1.0) * d)
+            }
         };
         if let Some(t) = absolute {
             self.control.lock().unwrap().pending_seek = Some(t.max(0.0));
@@ -333,17 +334,16 @@ impl Player {
         let opts = self.opts.clone();
 
         let handle = std::thread::spawn(move || {
-            let mut source =
-                match crate::backend::open_source(&url, &opts) {
-                    Ok(source) => source,
-                    Err(err) => {
-                        let _ = event_tx.send(Event::EndFile {
-                            reason: "error".into(),
-                        });
-                        tracing::error!("open failed: {err}");
-                        return;
-                    }
-                };
+            let mut source = match crate::backend::open_source(&url, &opts) {
+                Ok(source) => source,
+                Err(err) => {
+                    let _ = event_tx.send(Event::EndFile {
+                        reason: "error".into(),
+                    });
+                    tracing::error!("open failed: {err}");
+                    return;
+                }
+            };
             let _ = event_tx.send(Event::MediaInfo(source.info().clone()));
             let _ = event_tx.send(Event::FileLoaded);
 

@@ -22,11 +22,20 @@ use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
-    LoadFile { url: String },
+    LoadFile {
+        url: String,
+    },
     Stop,
-    Seek { target: SeekTarget },
-    SetProperty { name: Property, value: PropertyValue },
-    GetProperty { name: Property },
+    Seek {
+        target: SeekTarget,
+    },
+    SetProperty {
+        name: Property,
+        value: PropertyValue,
+    },
+    GetProperty {
+        name: Property,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -92,8 +101,7 @@ pub fn parse_line(line: &str) -> Option<Command> {
             let target = args.next()?;
             let mode = args.next().and_then(|v| v.as_str().map(str::to_string));
             let as_f64 = |v: &serde_json::Value| -> Option<f64> {
-                v.as_f64()
-                    .or_else(|| v.as_str()?.parse().ok())
+                v.as_f64().or_else(|| v.as_str()?.parse().ok())
             };
             match as_f64(&target).map(|v| (v, mode.as_deref().unwrap_or("relative"))) {
                 Some((v, "absolute")) => SeekTarget::AbsoluteSeconds(v),

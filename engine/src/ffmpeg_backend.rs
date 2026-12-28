@@ -14,7 +14,9 @@ fn err_to_string(code: c_int) -> String {
     let mut buf = [0i8; 128];
     unsafe {
         if ff::av_strerror(code, buf.as_mut_ptr(), buf.len()) == 0 {
-            std::ffi::CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned()
+            std::ffi::CStr::from_ptr(buf.as_ptr())
+                .to_string_lossy()
+                .into_owned()
         } else {
             format!("ffmpeg error {code}")
         }
@@ -23,7 +25,10 @@ fn err_to_string(code: c_int) -> String {
 
 fn check(code: c_int, what: &str) -> Result<c_int, SourceError> {
     if code < 0 {
-        Err(SourceError::Failed(format!("{what}: {}", err_to_string(code))))
+        Err(SourceError::Failed(format!(
+            "{what}: {}",
+            err_to_string(code)
+        )))
     } else {
         Ok(code)
     }
@@ -48,7 +53,8 @@ pub fn open_source(url: &str, opts: &StreamOptions) -> Result<Box<dyn Source>, S
     set_str(&mut dict, "reconnect_delay_max", "5");
     set_str(&mut dict, "timeout", &timeout_us.to_string());
 
-    let ret = unsafe { ff::avformat_open_input(&mut ic, c_url.as_ptr(), std::ptr::null(), &mut dict) };
+    let ret =
+        unsafe { ff::avformat_open_input(&mut ic, c_url.as_ptr(), std::ptr::null(), &mut dict) };
     unsafe { ff::av_dict_free(&mut dict) };
     if ret < 0 {
         return Err(format!("avformat_open_input: {}", err_to_string(ret)));
@@ -66,10 +72,26 @@ pub fn open_source(url: &str, opts: &StreamOptions) -> Result<Box<dyn Source>, S
 
     let mut v_dec: *const ff::AVCodec = std::ptr::null_mut();
     let mut a_dec: *const ff::AVCodec = std::ptr::null_mut();
-    let v_index =
-        unsafe { ff::av_find_best_stream(ic, ff::AVMediaType::AVMEDIA_TYPE_VIDEO, -1, -1, &mut v_dec, 0) };
-    let a_index =
-        unsafe { ff::av_find_best_stream(ic, ff::AVMediaType::AVMEDIA_TYPE_AUDIO, -1, -1, &mut a_dec, 0) };
+    let v_index = unsafe {
+        ff::av_find_best_stream(
+            ic,
+            ff::AVMediaType::AVMEDIA_TYPE_VIDEO,
+            -1,
+            -1,
+            &mut v_dec,
+            0,
+        )
+    };
+    let a_index = unsafe {
+        ff::av_find_best_stream(
+            ic,
+            ff::AVMediaType::AVMEDIA_TYPE_AUDIO,
+            -1,
+            -1,
+            &mut a_dec,
+            0,
+        )
+    };
 
     let has_video = v_index >= 0;
     let has_audio = a_index >= 0;
@@ -209,7 +231,10 @@ impl Track {
         Ok(out)
     }
 
-    fn convert_frame(&mut self, frame: *mut ff::AVFrame) -> Result<Option<DecodedFrame>, SourceError> {
+    fn convert_frame(
+        &mut self,
+        frame: *mut ff::AVFrame,
+    ) -> Result<Option<DecodedFrame>, SourceError> {
         unsafe {
             if self.kind == ff::AVMediaType::AVMEDIA_TYPE_VIDEO {
                 self.convert_video(frame)
@@ -219,7 +244,10 @@ impl Track {
         }
     }
 
-    unsafe fn convert_video(&mut self, frame: *mut ff::AVFrame) -> Result<Option<DecodedFrame>, SourceError> {
+    unsafe fn convert_video(
+        &mut self,
+        frame: *mut ff::AVFrame,
+    ) -> Result<Option<DecodedFrame>, SourceError> {
         let w = (*self.ctx).width.max(1) as usize;
         let h = (*self.ctx).height.max(1) as usize;
         if self.sws.is_none() {
@@ -268,7 +296,10 @@ impl Track {
         })))
     }
 
-    unsafe fn convert_audio(&mut self, frame: *mut ff::AVFrame) -> Result<Option<DecodedFrame>, SourceError> {
+    unsafe fn convert_audio(
+        &mut self,
+        frame: *mut ff::AVFrame,
+    ) -> Result<Option<DecodedFrame>, SourceError> {
         let in_rate = (*frame).sample_rate;
         let in_channels = (*frame).ch_layout.nb_channels;
         if in_rate <= 0 || in_channels <= 0 {

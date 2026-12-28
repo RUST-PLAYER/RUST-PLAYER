@@ -92,8 +92,11 @@ impl AudioOutput {
 
                         // Mixdown to stereo, resample to the device rate.
                         let stereo = mixdown_stereo(&frame.samples);
-                        let resampled =
-                            resampler.process(&stereo, frame.sample_rate, feeder_shared.device_rate);
+                        let resampled = resampler.process(
+                            &stereo,
+                            frame.sample_rate,
+                            feeder_shared.device_rate,
+                        );
                         let mut ring = feeder_shared.ring.lock().unwrap();
                         if ring.len() < 1 << 15 {
                             ring.extend(resampled);
@@ -159,7 +162,9 @@ impl AudioOutput {
     }
 
     pub fn set_gain(&self, gain: f32) {
-        self.shared.gain_bits.store(gain.to_bits(), Ordering::Relaxed);
+        self.shared
+            .gain_bits
+            .store(gain.to_bits(), Ordering::Relaxed);
     }
 }
 

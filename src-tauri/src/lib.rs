@@ -975,8 +975,12 @@ mod embedded_player {
     pub fn write_command(slot: &str, line: &str) {
         use std::io::Write;
         let Ok(list) = ACTIVE.lock() else { return };
-        let Some((_, player)) = list.iter().find(|(s, _)| s == slot) else { return };
-        let Ok(mut guard) = player.child.lock() else { return };
+        let Some((_, player)) = list.iter().find(|(s, _)| s == slot) else {
+            return;
+        };
+        let Ok(mut guard) = player.child.lock() else {
+            return;
+        };
         if let Some(child) = guard.as_mut() {
             if let Some(stdin) = child.stdin.as_mut() {
                 let _ = writeln!(stdin, "{line}");
@@ -1081,7 +1085,11 @@ fn track_native_mpv(app: tauri::AppHandle, slot: String, child: Child) {
 fn resolve_player(app: &tauri::AppHandle) -> Option<String> {
     PLAYER_PATH
         .get_or_init(|| {
-            let exe_name = if cfg!(windows) { "rustplay.exe" } else { "rustplay" };
+            let exe_name = if cfg!(windows) {
+                "rustplay.exe"
+            } else {
+                "rustplay"
+            };
             let mut candidates: Vec<std::path::PathBuf> = Vec::new();
             if let Ok(res_dir) = app.path().resource_dir() {
                 // Bundled playback engine under resources/player/
@@ -1217,7 +1225,9 @@ fn open_native_player(
             }
             let child = engine.spawn().map_err(|error| {
                 embedded_player::stop_slot(&app, &slot_key);
-                format!("Could not start the playback engine in the embedded video surface: {error}")
+                format!(
+                    "Could not start the playback engine in the embedded video surface: {error}"
+                )
             })?;
             embedded_player::start(app.clone(), slot_key.clone(), child);
             return Ok("engine-embedded".into());
@@ -1241,7 +1251,10 @@ fn open_native_player(
         }
     }
 
-    Err("The Rust Player playback engine is missing or could not start. Reinstall Rust Player.".into())
+    Err(
+        "The Rust Player playback engine is missing or could not start. Reinstall Rust Player."
+            .into(),
+    )
 }
 
 #[cfg(target_os = "android")]

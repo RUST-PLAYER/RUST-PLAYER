@@ -55,7 +55,10 @@ impl VideoSink for AndroidSink {
         let mut region = ndk::native_window::Rect::default();
         if self
             .window
-            .lock(&mut region, ndk::native_window::NativeWindowFormat::RGBA8888)
+            .lock(
+                &mut region,
+                ndk::native_window::NativeWindowFormat::RGBA8888,
+            )
             .is_ok()
         {
             let _ = self.window.unlock_and_post();

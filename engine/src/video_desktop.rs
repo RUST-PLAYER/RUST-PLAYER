@@ -20,7 +20,9 @@ fn rgba_to_rgbx(frame: &VideoFrame) -> Vec<u32> {
 
 struct RawDisplayProvider(raw_window_handle::RawDisplayHandle);
 impl HasDisplayHandle for RawDisplayProvider {
-    fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
         // Safety: the handle is valid for the lifetime of this object; we only
         // ever construct it from the live Win32 display.
         unsafe { Ok(raw_window_handle::DisplayHandle::borrow_raw(self.0)) }
@@ -31,7 +33,9 @@ unsafe impl Send for RawDisplayProvider {}
 
 struct RawWindowProvider(raw_window_handle::RawWindowHandle);
 impl HasWindowHandle for RawWindowProvider {
-    fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
         // Safety: the handle is valid for the lifetime of this object.
         unsafe { Ok(raw_window_handle::WindowHandle::borrow_raw(self.0)) }
     }
@@ -120,15 +124,14 @@ pub struct RawSink {
 #[cfg(target_os = "windows")]
 impl RawSink {
     pub fn new(hwnd: u64) -> Result<Self, String> {
-        use raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
-        let display_provider = RawDisplayProvider(RawDisplayHandle::Windows(
-            WindowsDisplayHandle::new(),
-        ));
-        let window_provider = RawWindowProvider(RawWindowHandle::Win32(
-            Win32WindowHandle::new(
-                NonZeroIsize::new(hwnd as isize).ok_or("zero hwnd")?,
-            ),
-        ));
+        use raw_window_handle::{
+            RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle,
+        };
+        let display_provider =
+            RawDisplayProvider(RawDisplayHandle::Windows(WindowsDisplayHandle::new()));
+        let window_provider = RawWindowProvider(RawWindowHandle::Win32(Win32WindowHandle::new(
+            NonZeroIsize::new(hwnd as isize).ok_or("zero hwnd")?,
+        )));
         let context = softbuffer::Context::new(display_provider)
             .map_err(|e| format!("softbuffer context: {e}"))?;
         let surface = softbuffer::Surface::new(&context, window_provider)
@@ -143,10 +146,18 @@ impl RawSink {
     fn client_size(&self) -> (u32, u32) {
         use windows_sys::Win32::Foundation::RECT;
         use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
-        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         let ok = unsafe { GetClientRect(self.hwnd as *mut core::ffi::c_void, &mut rect) };
         if ok != 0 && rect.right > rect.left && rect.bottom > rect.top {
-            ((rect.right - rect.left) as u32, (rect.bottom - rect.top) as u32)
+            (
+                (rect.right - rect.left) as u32,
+                (rect.bottom - rect.top) as u32,
+            )
         } else {
             (0, 0)
         }
@@ -284,11 +295,7 @@ pub mod standalone_support {
             }
         }
 
-        fn user_event(
-            &mut self,
-            _event_loop: &winit::event_loop::ActiveEventLoop,
-            event: UserMsg,
-        ) {
+        fn user_event(&mut self, _event_loop: &winit::event_loop::ActiveEventLoop, event: UserMsg) {
             match event {
                 UserMsg::Command(cmd) => {
                     if let Some(player) = self.player.as_mut() {
@@ -324,9 +331,7 @@ pub mod standalone_support {
                 && self
                     .player
                     .as_ref()
-                    .map(|p| {
-                        matches!(p.state(), PlaybackState::Idle | PlaybackState::Ended)
-                    })
+                    .map(|p| matches!(p.state(), PlaybackState::Idle | PlaybackState::Ended))
                     .unwrap_or(true)
             {
                 event_loop.exit();
