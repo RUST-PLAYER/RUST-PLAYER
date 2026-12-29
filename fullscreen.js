@@ -112,7 +112,7 @@
         side.classList.remove('controls-visible');
         hideOverlay();
       }
-    }, 10000);
+    }, 5000);
   }
 
   function enterExpanded() {
@@ -157,6 +157,9 @@
   window.addEventListener('pointermove', showControlsFromPointer, { capture: true, passive: true });
   window.addEventListener('mousemove', showControlsFromPointer, { capture: true, passive: true });
   window.addEventListener('pointerdown', showControlsFromPointer, { capture: true, passive: true });
+  // Touch fallbacks for Android WebViews that do not emit pointer events.
+  window.addEventListener('touchstart', showControlsFromPointer, { capture: true, passive: true });
+  window.addEventListener('touchmove', showControlsFromPointer, { capture: true, passive: true });
   side.addEventListener('mousemove', showControlsFromPointer);
   side.addEventListener('pointerdown', showControlsFromPointer);
   side.addEventListener('click', e => {

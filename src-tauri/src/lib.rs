@@ -1251,6 +1251,13 @@ fn resolve_player(app: &tauri::AppHandle) -> Option<String> {
 fn engine_command(bin: &str, url: &str) -> Command {
     let mut cmd = Command::new(bin);
     cmd.stdin(std::process::Stdio::piped());
+    cmd.stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd.arg(url);
     cmd
 }

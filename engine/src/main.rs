@@ -1,3 +1,5 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 //! `rustplay` — the Rust Player playback process.
 //!
 //! Usage:
@@ -21,6 +23,12 @@ use rustplay_engine::StreamOptions;
 use std::io::BufRead;
 #[cfg(not(target_os = "android"))]
 use std::sync::mpsc;
+
+#[cfg(target_os = "windows")]
+#[link(name = "winmm")]
+extern "system" {
+    fn timeBeginPeriod(period: u32) -> u32;
+}
 
 #[cfg(not(target_os = "android"))]
 fn options(args: &Args) -> StreamOptions {
@@ -110,7 +118,15 @@ fn run_embedded(args: Args) -> Result<(), String> {
             {
                 return Ok(());
             }
-            std::thread::sleep(std::time::Duration::from_millis(4));
+            let wait = player
+                .next_wakeup_in()
+                .map(|remaining| remaining.min(std::time::Duration::from_millis(4)))
+                .unwrap_or(std::time::Duration::from_millis(4));
+            if wait.is_zero() {
+                std::thread::yield_now();
+            } else {
+                std::thread::sleep(wait);
+            }
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -158,6 +174,13 @@ fn run_standalone(args: Args) -> Result<(), String> {
 }
 
 fn main() {
+    // The playback loop sleeps until the next video frame is due; ask Windows
+    // for 1 ms timer resolution so frames are not quantised to the default
+    // 15.6 ms scheduler tick.
+    #[cfg(target_os = "windows")]
+    unsafe {
+        timeBeginPeriod(1);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),

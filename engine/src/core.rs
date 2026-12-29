@@ -134,16 +134,35 @@ impl WallClock {
         let elapsed = now.saturating_duration_since(anchor).as_secs_f64();
         pts - base <= elapsed + lead
     }
+
+    fn remaining(&self, pts: f64, now: Instant, lead: f64) -> f64 {
+        let Some((base, anchor)) = self.anchor else {
+            return 0.0;
+        };
+        let elapsed = now.saturating_duration_since(anchor).as_secs_f64();
+        (pts - base - elapsed - lead).max(0.0)
+    }
 }
 
 /// Smooths the device audio clock between callbacks and detects a stalled
 /// device so video can fall back to wall-clock pacing instead of freezing.
+///
+/// Device callbacks land in chunks (often ~10 ms) with scheduling jitter, so
+/// snapping the video clock to each raw update produces visible cadence
+/// jitter. Instead, extrapolate continuously from an anchor and gently slew
+/// toward the audio clock; only re-anchor on a large discontinuity (seek, live
+/// splice or clock recovery after a stall).
 #[derive(Default)]
 struct AudioClockTracker {
+    anchor_pos: f64,
+    anchor_at: Option<Instant>,
     last_raw: Option<f64>,
-    last_at: Option<Instant>,
+    raw_changed_at: Option<Instant>,
     stalled: bool,
 }
+
+const AUDIO_CLOCK_RESYNC: f64 = 0.35;
+const AUDIO_CLOCK_CORRECTION_SECONDS: f64 = 2.0;
 
 impl AudioClockTracker {
     fn reset(&mut self) {
@@ -151,32 +170,53 @@ impl AudioClockTracker {
     }
 
     fn position(&mut self, raw: f64, now: Instant, stall_after: Duration) -> Option<f64> {
-        if raw.is_nan() || self.stalled {
+        if raw.is_nan() {
+            self.reset();
             return None;
         }
-        match (self.last_raw, self.last_at) {
-            (Some(last), Some(at)) => {
-                if (raw - last).abs() > 0.001 {
-                    self.last_raw = Some(raw);
-                    self.last_at = Some(now);
-                    Some(raw)
-                } else {
-                    let since = now.saturating_duration_since(at);
-                    if since > stall_after {
-                        self.stalled = true;
-                        tracing::warn!("audio clock stalled; using wall clock");
-                        None
-                    } else {
-                        Some(last + since.as_secs_f64())
-                    }
-                }
+
+        let raw_changed = self.last_raw.is_none_or(|last| (raw - last).abs() > 0.0005);
+        if raw_changed {
+            let previous_update = self.raw_changed_at;
+            self.last_raw = Some(raw);
+            self.raw_changed_at = Some(now);
+
+            if self.anchor_at.is_none() || self.stalled {
+                self.stalled = false;
+                self.anchor_pos = raw;
+                self.anchor_at = Some(now);
+                return Some(raw);
             }
-            _ => {
-                self.last_raw = Some(raw);
-                self.last_at = Some(now);
-                Some(raw)
+
+            let anchor_at = self.anchor_at.unwrap();
+            let predicted =
+                self.anchor_pos + now.saturating_duration_since(anchor_at).as_secs_f64();
+            let error = raw - predicted;
+            if error.abs() > AUDIO_CLOCK_RESYNC {
+                self.anchor_pos = raw;
+                self.anchor_at = Some(now);
+                return Some(raw);
+            }
+            // Follow the audio clock's long-term drift without snapping to
+            // each quantised callback sample.
+            if let Some(previous) = previous_update {
+                let dt = now.saturating_duration_since(previous).as_secs_f64();
+                let gain = (dt / AUDIO_CLOCK_CORRECTION_SECONDS).min(0.1);
+                self.anchor_pos += error * gain;
             }
         }
+
+        let anchor_at = self.anchor_at?;
+        if !raw_changed
+            && self
+                .raw_changed_at
+                .is_some_and(|at| now.saturating_duration_since(at) > stall_after)
+        {
+            self.stalled = true;
+            tracing::warn!("audio clock stalled; using wall clock");
+            return None;
+        }
+        Some(self.anchor_pos + now.saturating_duration_since(anchor_at).as_secs_f64())
     }
 }
 
@@ -189,6 +229,7 @@ pub struct Player {
     video_q: Arc<BoundedQueue<VideoFrame>>,
     audio_q: Arc<BoundedQueue<AudioFrame>>,
     pending_video: Option<VideoFrame>,
+    next_present_at: Option<Instant>,
     wall_clock: WallClock,
     audio_clock: AudioClockTracker,
     event_tx: std::sync::mpsc::Sender<Event>,
@@ -202,6 +243,7 @@ pub struct Player {
     volume: f64,
     muted: bool,
     load_started: Option<Instant>,
+    loop_started: Instant,
 }
 
 impl Player {
@@ -216,6 +258,7 @@ impl Player {
             video_q: Arc::new(BoundedQueue::new(8)),
             audio_q: Arc::new(BoundedQueue::new(256)),
             pending_video: None,
+            next_present_at: None,
             wall_clock: WallClock::default(),
             audio_clock: AudioClockTracker::default(),
             event_tx,
@@ -228,6 +271,7 @@ impl Player {
             volume: 100.0,
             muted: false,
             load_started: None,
+            loop_started: Instant::now(),
         }
     }
 
@@ -239,6 +283,12 @@ impl Player {
         &self.media
     }
 
+    /// Time until the next queued video frame is due for presentation.
+    pub fn next_wakeup_in(&self) -> Option<Duration> {
+        self.next_present_at
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+    }
+
     // ---- command surface -------------------------------------------------
 
     pub fn load(&mut self, url: &str) {
@@ -246,6 +296,7 @@ impl Player {
         self.video_q.clear();
         self.audio_q.clear();
         self.pending_video = None;
+        self.next_present_at = None;
         self.wall_clock.reset();
         self.audio_clock.reset();
         self.video_sink.clear();
@@ -265,6 +316,7 @@ impl Player {
         self.video_q.clear();
         self.audio_q.clear();
         self.pending_video = None;
+        self.next_present_at = None;
         self.wall_clock.reset();
         self.audio_clock.reset();
         self.last_drawn_pts = None;
@@ -294,6 +346,7 @@ impl Player {
         if active {
             self.wall_clock.set_paused(paused);
             self.audio_clock.reset();
+            self.next_present_at = None;
         }
         let _ = self.event_tx.send(Event::PropertyChange {
             name: "pause".into(),
@@ -413,6 +466,7 @@ impl Player {
     /// video-only/streaming sources without a live clock, on a wall-clock
     /// cadence), keeping only the latest due frame.
     fn present_due_video(&mut self) {
+        self.next_present_at = None;
         if matches!(
             self.state,
             PlaybackState::Paused | PlaybackState::Idle | PlaybackState::Ended
@@ -425,6 +479,7 @@ impl Player {
             .audio_clock
             .position(raw_audio_pos, now, AUDIO_STALL_TIMEOUT);
         let mut latest: Option<VideoFrame> = None;
+        let mut due_count = 0u32;
         let mut pending = self.pending_video.take();
         loop {
             let frame = match pending.take() {
@@ -439,6 +494,7 @@ impl Player {
                 None => self.wall_clock.due(frame.pts, now, PRESENT_LEAD),
             };
             if due {
+                due_count += 1;
                 latest = Some(frame);
             } else {
                 self.pending_video = Some(frame);
@@ -446,8 +502,23 @@ impl Player {
             }
         }
         if let Some(frame) = latest {
+            tracing::debug!(
+                at_ms = self.loop_started.elapsed().as_millis() as u64,
+                pts = frame.pts,
+                audio_pos = audio_pos.unwrap_or(f64::NAN),
+                raw_audio_pos = raw_audio_pos,
+                due_frames = due_count,
+                "present video frame"
+            );
             self.last_drawn_pts = Some(frame.pts);
             self.video_sink.draw(&frame);
+        }
+        if let Some(pending) = self.pending_video.as_ref() {
+            let remaining = match audio_pos {
+                Some(pos) => (pending.pts - PRESENT_LEAD - pos).max(0.0),
+                None => self.wall_clock.remaining(pending.pts, now, PRESENT_LEAD),
+            };
+            self.next_present_at = Some(now + Duration::from_secs_f64(remaining));
         }
     }
 
@@ -539,6 +610,7 @@ impl Player {
     fn after_seek_reset(&mut self) {
         self.last_drawn_pts = None;
         self.pending_video = None;
+        self.next_present_at = None;
         self.wall_clock.reset();
         self.audio_clock.reset();
         self.video_q.clear();
@@ -683,6 +755,37 @@ mod tests {
             tracker.position(
                 5.0,
                 start + AUDIO_STALL_TIMEOUT + Duration::from_millis(10),
+                AUDIO_STALL_TIMEOUT
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn audio_clock_smooths_callback_jitter_and_resyncs_on_jump() {
+        let mut tracker = AudioClockTracker::default();
+        let start = Instant::now();
+        assert_eq!(tracker.position(5.0, start, AUDIO_STALL_TIMEOUT), Some(5.0));
+        let mid = tracker
+            .position(
+                5.010,
+                start + Duration::from_millis(12),
+                AUDIO_STALL_TIMEOUT,
+            )
+            .unwrap();
+        assert!((mid - 5.012).abs() < 0.005);
+        assert_eq!(
+            tracker.position(
+                7.010,
+                start + Duration::from_millis(20),
+                AUDIO_STALL_TIMEOUT
+            ),
+            Some(7.010)
+        );
+        assert_eq!(
+            tracker.position(
+                7.010,
+                start + Duration::from_millis(500),
                 AUDIO_STALL_TIMEOUT
             ),
             None

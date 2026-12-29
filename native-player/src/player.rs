@@ -765,6 +765,8 @@ const OBS_HEIGHT: u64 = 9;
 const OBS_AID: u64 = 10;
 const OBS_SID: u64 = 11;
 const OBS_CACHE_DURATION: u64 = 12;
+const CONTROLS_IDLE_SECONDS: f64 = 5.0;
+const CONTROLS_FADE_SECONDS: f64 = 0.4;
 
 /// A self-contained embedded video player backed by libmpv + OpenGL/GLES.
 pub struct EmbeddedPlayer {
@@ -1278,11 +1280,21 @@ impl EmbeddedPlayer {
         let id = ui.make_persistent_id(("rust_player_surface", self.mpv_handle));
         let resp = ui.interact(rect, id, Sense::click());
 
-        if resp.hovered() || resp.clicked() || resp.double_clicked() {
-            let moved = ui.input(|i| i.pointer.delta().length_sq() > 0.5);
-            if moved || resp.clicked() || resp.double_clicked() {
-                self.state.last_interaction = now;
-            }
+        if self.state.last_interaction < 0.0 {
+            self.state.last_interaction = now;
+        }
+        let pointer_activity = ui.input(|i| {
+            i.pointer.delta().length_sq() > 0.5
+                || i.pointer.any_pressed()
+                || i.pointer.any_released()
+        });
+        let key_activity = ui.input(|i| {
+            i.events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
+        });
+        if pointer_activity || key_activity || resp.clicked() || resp.double_clicked() {
+            self.state.last_interaction = now;
         }
 
         if resp.double_clicked() {
@@ -1371,19 +1383,26 @@ impl EmbeddedPlayer {
             return action;
         }
 
-        // Full custom OSD & controls bar with smooth fade-out.
+        // Full custom OSD & controls bar with smooth 5-second fade-out.
         let since = now - self.state.last_interaction;
-        let force_show = self.state.paused || self.state.loading || self.show_track_menu;
-        let alpha_f = if force_show {
+        let fade_start = CONTROLS_IDLE_SECONDS - CONTROLS_FADE_SECONDS;
+        let force_show = self.show_track_menu;
+        let alpha_f = if force_show || since < fade_start {
             1.0
-        } else if since < 2.6 {
-            1.0
-        } else if since < 3.0 {
+        } else if since < CONTROLS_IDLE_SECONDS {
             ui.ctx().request_repaint();
-            (1.0 - (since - 2.6) / 0.4) as f32
+            (1.0 - (since - fade_start) / CONTROLS_FADE_SECONDS) as f32
         } else {
             0.0
         };
+        if !force_show && since < CONTROLS_IDLE_SECONDS {
+            // Wake up even when paused / no video frames are arriving so the
+            // controls reliably hide after the idle timeout.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(
+                    (fade_start - since).max(0.0),
+                ));
+        }
 
         if alpha_f > 0.02 {
             let alpha = (alpha_f * 255.0).round() as u8;
