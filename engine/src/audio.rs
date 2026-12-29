@@ -21,6 +21,7 @@ struct AudioShared {
 }
 
 pub struct AudioOutput {
+    #[allow(dead_code)]
     stream: cpal::Stream,
     shared: Arc<AudioShared>,
 }
@@ -171,12 +172,12 @@ impl AudioOutput {
 fn mixdown_stereo(samples: &[f32]) -> Vec<f32> {
     // Interleaved input; fold odd channel counts in pairs.
     let mut out = Vec::with_capacity(samples.len());
-    let mut chunks = samples.chunks_exact(2);
-    for c in &mut chunks {
+    let (pairs, remainder) = samples.as_chunks::<2>();
+    for c in pairs {
         out.push(c[0]);
         out.push(c[1]);
     }
-    for s in chunks.remainder() {
+    for s in remainder {
         out.push(*s);
     }
     out

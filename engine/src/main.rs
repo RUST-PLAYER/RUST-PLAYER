@@ -7,11 +7,16 @@
 //! Commands arrive as mpv-style JSON lines on stdin; events are JSON lines on
 //! stdout. stdin EOF terminates the process once playback is idle.
 
+#[cfg(not(target_os = "android"))]
 use rustplay_engine as engine;
-use rustplay_engine::core::{PlaybackState, Player};
+#[cfg(not(target_os = "android"))]
 use rustplay_engine::proto::{parse_line, Command};
-use rustplay_engine::{Args, StreamOptions, VideoSink};
+use rustplay_engine::Args;
+#[cfg(not(target_os = "android"))]
+use rustplay_engine::StreamOptions;
+#[cfg(not(target_os = "android"))]
 use std::io::BufRead;
+#[cfg(not(target_os = "android"))]
 use std::sync::mpsc;
 
 fn parse_args() -> Args {
@@ -40,6 +45,7 @@ fn parse_args() -> Args {
     args
 }
 
+#[cfg(not(target_os = "android"))]
 fn options(args: &Args) -> StreamOptions {
     StreamOptions {
         user_agent: args.user_agent.clone(),
@@ -48,12 +54,14 @@ fn options(args: &Args) -> StreamOptions {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn emit(line: &str) {
     println!("{line}");
     let _ = std::io::Write::flush(&mut std::io::stdout());
 }
 
 /// Reads stdin, forwarding parsed commands until EOF.
+#[cfg(not(target_os = "android"))]
 fn spawn_stdin_thread(tx: mpsc::Sender<Option<Command>>) {
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
@@ -79,15 +87,16 @@ fn spawn_stdin_thread(tx: mpsc::Sender<Option<Command>>) {
     });
 }
 
+#[cfg(not(target_os = "android"))]
 fn run_embedded(args: Args) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         let wid = args.wid.ok_or("embedded mode requires --wid")?;
-        let sink: Box<dyn VideoSink> = Box::new(
+        let sink: Box<dyn engine::VideoSink> = Box::new(
             engine::video_desktop::RawSink::new(wid)
                 .map_err(|e| format!("embedded surface: {e}"))?,
         );
-        let mut player = Player::new(sink, options(&args));
+        let mut player = engine::core::Player::new(sink, options(&args));
         if let Some(url) = &args.url {
             player.load(url);
             if args.muted {
@@ -116,7 +125,12 @@ fn run_embedded(args: Args) -> Result<(), String> {
             for event in player.poll() {
                 emit(&event.to_json());
             }
-            if !stdin_open && matches!(player.state(), PlaybackState::Idle | PlaybackState::Ended) {
+            if !stdin_open
+                && matches!(
+                    player.state(),
+                    engine::core::PlaybackState::Idle | engine::core::PlaybackState::Ended
+                )
+            {
                 return Ok(());
             }
             std::thread::sleep(std::time::Duration::from_millis(8));
@@ -129,16 +143,14 @@ fn run_embedded(args: Args) -> Result<(), String> {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn run_standalone(args: Args) -> Result<(), String> {
-    use winit::application::ApplicationHandler;
-
     let event_loop = winit::event_loop::EventLoop::<
         engine::video_desktop::standalone_support::UserMsg,
     >::with_user_event()
     .build()
     .map_err(|e| format!("event loop: {e}"))?;
 
-    struct Forward(mpsc::Sender<Option<Command>>);
     // Bridge stdin into the event loop via the proxy.
     let proxy = event_loop.create_proxy();
     let (tx, rx) = mpsc::channel::<Option<Command>>();
@@ -176,18 +188,16 @@ fn main() {
         .init();
 
     let args = parse_args();
+    #[cfg(target_os = "android")]
+    let result = {
+        let _ = args;
+        Err::<(), String>("standalone window mode is not available on Android".into())
+    };
+    #[cfg(not(target_os = "android"))]
     let result = if args.wid.is_some() {
         run_embedded(args)
     } else {
-        #[cfg(target_os = "android")]
-        {
-            let _ = args;
-            Err("standalone window mode is not available on Android".into())
-        }
-        #[cfg(not(target_os = "android"))]
-        {
-            run_standalone(args)
-        }
+        run_standalone(args)
     };
     if let Err(err) = result {
         eprintln!("rustplay: {err}");

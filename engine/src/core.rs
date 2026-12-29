@@ -295,25 +295,20 @@ impl Player {
     fn present_due_video(&mut self) {
         let clock_pos = self.clock.position();
         let mut latest: Option<VideoFrame> = None;
-        loop {
-            match self.video_q.pop() {
-                Some(frame) => {
-                    let due = if clock_pos.is_nan() {
-                        // Wall-clock fallback: pace by frame timestamps but do
-                        // not block the loop; present what we have.
-                        true
-                    } else {
-                        frame.pts <= clock_pos + 0.02
-                    };
-                    if due {
-                        latest = Some(frame);
-                    } else {
-                        // Early frame: hold it by pushing it back.
-                        self.video_q.push(frame, &self.closed);
-                        break;
-                    }
-                }
-                None => break,
+        while let Some(frame) = self.video_q.pop() {
+            let due = if clock_pos.is_nan() {
+                // Wall-clock fallback: pace by frame timestamps but do
+                // not block the loop; present what we have.
+                true
+            } else {
+                frame.pts <= clock_pos + 0.02
+            };
+            if due {
+                latest = Some(frame);
+            } else {
+                // Early frame: hold it by pushing it back.
+                self.video_q.push(frame, &self.closed);
+                break;
             }
         }
         if let Some(frame) = latest {

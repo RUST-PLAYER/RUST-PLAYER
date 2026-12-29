@@ -15,7 +15,9 @@ use std::sync::Arc;
 fn rgba_to_rgbx(frame: &VideoFrame) -> Vec<u32> {
     frame
         .rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|px| (px[0] as u32) << 16 | (px[1] as u32) << 8 | px[2] as u32)
         .collect()
 }
