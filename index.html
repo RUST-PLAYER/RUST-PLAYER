@@ -71,6 +71,7 @@ video{width:100%;aspect-ratio:16/9;background:#000;display:block}
 .card label{display:block;margin:14px 0 6px;font-size:12px;color:var(--dim)}
 #err{color:var(--bad);min-height:18px;margin-top:10px;font-size:13px}
 .row{display:flex;gap:10px;margin-top:22px}.row button{flex:1}
+.cats-actions{display:flex;gap:10px;margin-top:12px}.cats-actions button{flex:1}
 .cats-chk{max-height:300px;overflow:auto;margin-top:8px;border-top:1px solid var(--line)}
 .cats-chk label{display:flex;gap:10px;align-items:center;margin:0;padding:6px 0;color:var(--text);font:13px Plex,sans-serif}.cats-chk input{width:auto}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -883,8 +884,11 @@ $('#sgrid').onclick=e=>{const b=e.target.closest('[data-s]');if(!b)return;const 
  if(k[0]==='c'){const t={l:'live',v:'vod',s:'series'}[k[1]],hs=hist();hs[t]=[];localStorage.setItem('pulse_hist',JSON.stringify(hs));return dlg('History cleared','<p>Done.</p>')}
  if(k[0]==='h'){const t={l:'live',v:'vod',s:'series'}[k[1]];if(!A)return dlg('Connect first','<p>Open a playlist, then choose which categories to hide.</p>');
   const go=()=>{const cs=cache[t].cats,hd=new Set((J('pulse_hidden',{})[t]||[]).map(String));
-   dlg('Hide categories','<div class="cats-chk">'+cs.map(c=>`<label><input type="checkbox" value="${esc(c.category_id)}" ${hd.has(String(c.category_id))?'checked':''}>${esc(c.category_name)}</label>`).join('')+'</div>','Save',()=>{
-    const all=J('pulse_hidden',{});all[t]=[...document.querySelectorAll('.cats-chk input:checked')].map(i=>i.value);localStorage.setItem('pulse_hidden',JSON.stringify(all))})};
+   dlg('Hide categories','<div class="cats-actions"><button type="button" id="cats-hide-all">Hide all</button><button type="button" id="cats-show-all">Show all</button></div><div class="cats-chk">'+cs.map(c=>`<label><input type="checkbox" value="${esc(c.category_id)}" ${hd.has(String(c.category_id))?'checked':''}>${esc(c.category_name)}</label>`).join('')+'</div>','Save',()=>{
+    const all=J('pulse_hidden',{});all[t]=[...document.querySelectorAll('.cats-chk input:checked')].map(i=>i.value);localStorage.setItem('pulse_hidden',JSON.stringify(all));
+    if(tab===t&&cache[t]){const hid=new Set(all[t]);if(cat!=='all'&&cat!=='recent'&&hid.has(String(cat)))cat='all';renderCats();renderList()}});
+   $('#cats-hide-all').onclick=()=>document.querySelectorAll('.cats-chk input').forEach(i=>i.checked=true);
+   $('#cats-show-all').onclick=()=>document.querySelectorAll('.cats-chk input').forEach(i=>i.checked=false)};
   if(cache[t])go();else Promise.all([api(K[t][0]),api(K[t][1])]).then(([c,s])=>{cache[t]={cats:Array.isArray(c)?c:[],list:Array.isArray(s)?s:[]};go()}).catch(()=>dlg('Could not load','<p>Could not load categories.</p>'))}};
 show('pl');checkSaved();
 if(tauriCore()){
