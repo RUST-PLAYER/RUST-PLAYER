@@ -20,9 +20,14 @@ struct AudioShared {
     frames_played: AtomicU64,
 }
 
+const RING_CAPACITY: usize = 1 << 15;
+const RING_LOW_WATER: usize = RING_CAPACITY - 8192;
+const PTS_JUMP_SECONDS: f64 = 0.5;
+
 pub struct AudioOutput {
     #[allow(dead_code)]
     stream: cpal::Stream,
+    clock: ArcClock,
     shared: Arc<AudioShared>,
 }
 
@@ -51,7 +56,9 @@ impl AudioOutput {
             frames_played: AtomicU64::new(0),
         });
 
-        // Feeder thread: decode-queue -> resampler -> ring.
+        // Feeder thread: decode-queue -> resampler -> ring. It never drops a
+        // decoded frame; when the ring is nearly full it pauses so the bounded
+        // audio queue applies backpressure to the decoder.
         let feeder_shared = shared.clone();
         let feeder_clock = clock.clone();
         let feeder_queue = queue.clone();
@@ -59,54 +66,94 @@ impl AudioOutput {
             let mut resampler = LinearResampler::default();
             let mut carry_pts: Option<f64> = None;
             let mut epoch_seen = feeder_clock.epoch.load(Ordering::SeqCst);
+            // The clock starts inactive, so the very first audio frame must
+            // establish the baseline even though the epoch has not changed.
+            let mut needs_rebase = true;
+            let mut pending_output: Vec<f32> = Vec::new();
             loop {
+                // Load/seek bumps the epoch. Pick it up even while paused so
+                // stale ring data and pending audio are discarded immediately.
+                let epoch = feeder_clock.epoch.load(Ordering::SeqCst);
+                if epoch != epoch_seen {
+                    epoch_seen = epoch;
+                    feeder_shared.ring.lock().unwrap().clear();
+                    pending_output.clear();
+                    resampler = LinearResampler::default();
+                    carry_pts = None;
+                    needs_rebase = true;
+                    *feeder_clock.base.lock().unwrap() = 0.0;
+                    *feeder_clock.played.lock().unwrap() = 0;
+                    feeder_shared.frames_played.store(0, Ordering::SeqCst);
+                    *feeder_clock.active.lock().unwrap() = false;
+                }
+
                 if feeder_shared.paused.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(10));
                     continue;
                 }
-                match feeder_queue.pop() {
-                    Some(frame) => {
-                        // Epoch change (load/seek): reset the clock baseline.
-                        let epoch = feeder_clock.epoch.load(Ordering::SeqCst);
-                        if epoch != epoch_seen {
-                            epoch_seen = epoch;
-                            let mut ring = feeder_shared.ring.lock().unwrap();
-                            ring.clear();
-                            *feeder_clock.base.lock().unwrap() = frame.pts.max(0.0);
-                            *feeder_clock.rate.lock().unwrap() = feeder_shared.device_rate;
-                            feeder_shared.frames_played.store(0, Ordering::SeqCst);
-                            *feeder_clock.active.lock().unwrap() = true;
-                            carry_pts = Some(frame.pts);
-                            resampler = LinearResampler::default();
-                        }
-                        // A big PTS jump inside one epoch (e.g. live splice)
-                        // also re-bases the clock.
-                        if let Some(prev) = carry_pts {
-                            if (frame.pts - prev).abs() > 1.0 {
-                                let mut ring = feeder_shared.ring.lock().unwrap();
-                                ring.clear();
-                                *feeder_clock.base.lock().unwrap() = frame.pts.max(0.0);
-                                feeder_shared.frames_played.store(0, Ordering::SeqCst);
-                            }
-                        }
-                        carry_pts = Some(frame.pts);
 
-                        // Mixdown to stereo, resample to the device rate.
-                        let stereo = mixdown_stereo(&frame.samples);
-                        let resampled = resampler.process(
-                            &stereo,
-                            frame.sample_rate,
-                            feeder_shared.device_rate,
-                        );
-                        let mut ring = feeder_shared.ring.lock().unwrap();
-                        if ring.len() < 1 << 15 {
-                            ring.extend(resampled);
-                        }
-                    }
-                    None => {
+                if !pending_output.is_empty() {
+                    let mut ring = feeder_shared.ring.lock().unwrap();
+                    let room = RING_CAPACITY.saturating_sub(ring.len());
+                    if room == 0 {
+                        drop(ring);
                         std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    let take = room.min(pending_output.len());
+                    ring.extend(pending_output.drain(..take));
+                    if !pending_output.is_empty() {
+                        drop(ring);
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
                     }
                 }
+
+                {
+                    let ring = feeder_shared.ring.lock().unwrap();
+                    if ring.len() > RING_LOW_WATER {
+                        drop(ring);
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                }
+
+                let frame = match feeder_queue.pop() {
+                    Some(frame) => frame,
+                    None => {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                };
+
+                if needs_rebase {
+                    needs_rebase = false;
+                    feeder_shared.ring.lock().unwrap().clear();
+                    *feeder_clock.base.lock().unwrap() = frame.pts.max(0.0);
+                    *feeder_clock.rate.lock().unwrap() = feeder_shared.device_rate;
+                    feeder_shared.frames_played.store(0, Ordering::SeqCst);
+                    *feeder_clock.played.lock().unwrap() = 0;
+                    *feeder_clock.active.lock().unwrap() = true;
+                    carry_pts = Some(frame.pts);
+                    resampler = LinearResampler::default();
+                } else if carry_pts.is_some_and(|prev| (frame.pts - prev).abs() > PTS_JUMP_SECONDS)
+                {
+                    // A large PTS jump inside one epoch (e.g. live splice or
+                    // format rotation) re-bases the master clock.
+                    feeder_shared.ring.lock().unwrap().clear();
+                    pending_output.clear();
+                    *feeder_clock.base.lock().unwrap() = frame.pts.max(0.0);
+                    feeder_shared.frames_played.store(0, Ordering::SeqCst);
+                    *feeder_clock.played.lock().unwrap() = 0;
+                    carry_pts = Some(frame.pts);
+                } else {
+                    carry_pts = Some(frame.pts);
+                }
+
+                // Mixdown to stereo, resample to the device rate.
+                let stereo = mixdown_stereo(&frame.samples);
+                pending_output =
+                    resampler.process(&stereo, frame.sample_rate, feeder_shared.device_rate);
             }
         });
 
@@ -155,7 +202,21 @@ impl AudioOutput {
 
         *clock.rate.lock().unwrap() = device_rate;
 
-        Ok(Self { stream, shared })
+        Ok(Self {
+            stream,
+            clock,
+            shared,
+        })
+    }
+
+    /// Clears buffered audio and deactivates the master clock until the next
+    /// epoch delivers its first audio frame.
+    pub fn reset(&self) {
+        self.shared.ring.lock().unwrap().clear();
+        self.shared.frames_played.store(0, Ordering::SeqCst);
+        *self.clock.base.lock().unwrap() = 0.0;
+        *self.clock.played.lock().unwrap() = 0;
+        *self.clock.active.lock().unwrap() = false;
     }
 
     pub fn set_paused(&self, paused: bool) {

@@ -710,7 +710,7 @@ async fn xmltv_programmes(
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-#[derive(serde::Deserialize)]
+#[derive(Clone, Copy, serde::Deserialize)]
 #[cfg_attr(not(windows), allow(dead_code))]
 struct PlayerBounds {
     x: i32,
@@ -734,11 +734,14 @@ mod embedded_player {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use tauri::{AppHandle, Emitter, Manager};
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE,
-        HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
-        WS_CLIPSIBLINGS, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        GetForegroundWindow, GetWindowLongPtrW, IsIconic, SetParent, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        SW_HIDE, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_APPWINDOW,
+        WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
         WS_VISIBLE,
     };
 
@@ -749,6 +752,15 @@ mod embedded_player {
     struct Embedded {
         generation: u64,
         child: Arc<Mutex<Option<Child>>>,
+        bounds: PlayerBounds,
+    }
+
+    fn client_origin(parent: HWND) -> (i32, i32) {
+        let mut origin = POINT { x: 0, y: 0 };
+        unsafe {
+            let _ = ClientToScreen(parent, &mut origin);
+        }
+        (origin.x, origin.y)
     }
 
     fn label(slot: &str) -> String {
@@ -789,24 +801,39 @@ mod embedded_player {
         unsafe {
             let current = GetWindowLongPtrW(child, GWL_STYLE) as u32;
             let style = (current
-                & !(WS_POPUP.0
+                & !(WS_CHILD.0
                     | WS_CAPTION.0
                     | WS_THICKFRAME.0
                     | WS_MINIMIZEBOX.0
                     | WS_MAXIMIZEBOX.0
                     | WS_SYSMENU.0))
-                | WS_CHILD.0
+                | WS_POPUP.0
                 | WS_CLIPCHILDREN.0
                 | WS_CLIPSIBLINGS.0
                 | WS_VISIBLE.0;
             SetWindowLongPtrW(child, GWL_STYLE, style as isize);
-            SetParent(child, Some(parent))
-                .map_err(|e| format!("Failed to embed video surface: {e}"))?;
+
+            let current_ex = GetWindowLongPtrW(child, GWL_EXSTYLE) as u32;
+            let ex_style = (current_ex
+                & !(WS_EX_APPWINDOW.0
+                    | WS_EX_CLIENTEDGE.0
+                    | WS_EX_WINDOWEDGE.0
+                    | WS_EX_DLGMODALFRAME.0))
+                | WS_EX_TOOLWINDOW.0
+                | WS_EX_NOACTIVATE.0;
+            SetWindowLongPtrW(child, GWL_EXSTYLE, ex_style as isize);
+
+            // WebView2 renders through DirectComposition above child HWNDs,
+            // so the video surface is a borderless top-level overlay placed
+            // over the app's video rectangle and kept above the app while the
+            // app is active.
+            let _ = SetParent(child, None);
+            let (origin_x, origin_y) = client_origin(parent);
             SetWindowPos(
                 child,
                 Some(HWND_TOP),
-                bounds.x,
-                bounds.y,
+                origin_x + bounds.x,
+                origin_y + bounds.y,
                 bounds.width.max(1),
                 bounds.height.max(1),
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
@@ -817,32 +844,68 @@ mod embedded_player {
     }
 
     fn place(app: &AppHandle, slot: &str, bounds: &PlayerBounds) {
-        if let Some(window) = app.get_window(&label(slot)) {
-            if let Ok(child) = window.hwnd() {
-                unsafe {
-                    let _ = SetWindowPos(
-                        child,
-                        Some(HWND_TOP),
-                        bounds.x,
-                        bounds.y,
-                        bounds.width.max(1),
-                        bounds.height.max(1),
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
-                }
+        let Some(window) = app.get_window(&label(slot)) else {
+            return;
+        };
+        let Ok(child) = window.hwnd() else {
+            return;
+        };
+        let Some(main) = app.get_webview_window("main") else {
+            return;
+        };
+        let Ok(parent) = main.hwnd() else {
+            return;
+        };
+        unsafe {
+            let foreground = GetForegroundWindow();
+            if IsIconic(parent).as_bool() || (foreground != parent && foreground != child) {
+                let _ = ShowWindow(child, SW_HIDE);
+                return;
             }
+            let (origin_x, origin_y) = client_origin(parent);
+            let _ = SetWindowPos(
+                child,
+                Some(HWND_TOP),
+                origin_x + bounds.x,
+                origin_y + bounds.y,
+                bounds.width.max(1),
+                bounds.height.max(1),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
         }
     }
 
     pub fn update_bounds(app: &AppHandle, slot: &str, bounds: &PlayerBounds) {
         let active = ACTIVE
             .lock()
-            .map(|list| list.iter().any(|(s, _)| s == slot))
+            .map(|mut list| {
+                if let Some((_, player)) = list.iter_mut().find(|(s, _)| s == slot) {
+                    player.bounds = *bounds;
+                    true
+                } else {
+                    false
+                }
+            })
             .unwrap_or(false);
-        if !active {
-            return;
+        if active {
+            place(app, slot, bounds);
         }
-        place(app, slot, bounds);
+    }
+
+    /// Keeps the owned video surface aligned with the main window as it moves,
+    /// resizes, changes DPI, or minimizes/restores.
+    pub fn sync_window(app: &AppHandle) {
+        let entries: Vec<(String, PlayerBounds)> = ACTIVE
+            .lock()
+            .map(|list| {
+                list.iter()
+                    .map(|(slot, player)| (slot.clone(), player.bounds))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (slot, bounds) in entries {
+            place(app, &slot, &bounds);
+        }
     }
 
     fn hide_container(app: &AppHandle, slot: &str) {
@@ -887,8 +950,27 @@ mod embedded_player {
         }
     }
 
-    pub fn start(app: AppHandle, slot: String, child: Child) {
+    fn emit_status(app: &AppHandle, slot: &str, generation: u64, status: &str, detail: &str) {
+        let is_current = ACTIVE
+            .lock()
+            .map(|list| {
+                list.iter()
+                    .any(|(s, player)| s == slot && player.generation == generation)
+            })
+            .unwrap_or(false);
+        if !is_current {
+            return;
+        }
+        let mut payload = serde_json::json!({ "slot": slot, "status": status });
+        if !detail.is_empty() {
+            payload["detail"] = serde_json::Value::String(detail.to_string());
+        }
+        let _ = app.emit("native-player-status", payload);
+    }
+
+    pub fn start(app: AppHandle, slot: String, mut child: Child, bounds: PlayerBounds) {
         let generation = NEXT_GEN.fetch_add(1, Ordering::SeqCst);
+        let stdout = child.stdout.take();
         let slot_handle = Arc::new(Mutex::new(Some(child)));
         if let Ok(mut list) = ACTIVE.lock() {
             if let Some(pos) = list.iter().position(|(s, _)| s == &slot) {
@@ -899,8 +981,43 @@ mod embedded_player {
                 Embedded {
                     generation,
                     child: slot_handle.clone(),
+                    bounds,
                 },
             ));
+        }
+
+        if let Some(stdout) = stdout {
+            use std::io::{BufRead, BufReader};
+            let reader_app = app.clone();
+            let reader_slot = slot.clone();
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines().map_while(Result::ok) {
+                    let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                        continue;
+                    };
+                    match value.get("event").and_then(|event| event.as_str()) {
+                        Some("file-loaded") | Some("playback-restart") => {
+                            emit_status(&reader_app, &reader_slot, generation, "playing", "");
+                        }
+                        Some("end-file") => {
+                            let reason = value
+                                .get("reason")
+                                .and_then(|reason| reason.as_str())
+                                .unwrap_or("");
+                            if reason == "error" || reason == "eof" {
+                                let detail = if reason == "eof" {
+                                    "Stream ended."
+                                } else {
+                                    "Playback failed."
+                                };
+                                emit_status(&reader_app, &reader_slot, generation, "error", detail);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
         }
 
         // Poll cursor position while the embedded player is active and relay movement
@@ -1255,6 +1372,7 @@ fn open_native_player(
             let surface = embedded_player::container(&app, &slot_key, &b)?;
             let id = surface.0 as usize;
             let mut engine = engine_command(&bin, &url);
+            engine.stdout(std::process::Stdio::piped());
             engine.arg(format!("--wid=0x{id:x}"));
             if start_muted {
                 engine.arg("--mute");
@@ -1274,7 +1392,7 @@ fn open_native_player(
                     "Could not start the playback engine in the embedded video surface: {error}"
                 )
             })?;
-            embedded_player::start(app.clone(), slot_key.clone(), child);
+            embedded_player::start(app.clone(), slot_key.clone(), child, b);
             return Ok(NativePlayerLaunch {
                 mode: "engine-embedded".into(),
                 session: None,
@@ -1521,13 +1639,22 @@ pub fn run() {
     app.run(|handle, event| {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         match event {
-            tauri::RunEvent::WindowEvent {
-                label,
-                event: tauri::WindowEvent::Destroyed,
-                ..
-            } if label == "main" => {
-                cleanup_native_player(handle);
-                handle.exit(0);
+            tauri::RunEvent::WindowEvent { label, event, .. } if label == "main" => {
+                if matches!(&event, tauri::WindowEvent::Destroyed) {
+                    cleanup_native_player(handle);
+                    handle.exit(0);
+                } else {
+                    #[cfg(windows)]
+                    if matches!(
+                        &event,
+                        tauri::WindowEvent::Moved(_)
+                            | tauri::WindowEvent::Resized(_)
+                            | tauri::WindowEvent::ScaleFactorChanged { .. }
+                            | tauri::WindowEvent::Focused(_)
+                    ) {
+                        embedded_player::sync_window(handle);
+                    }
+                }
             }
             tauri::RunEvent::Exit => {
                 cleanup_native_player(handle);

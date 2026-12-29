@@ -4,6 +4,8 @@
 //!   rustplay [--wid <handle>] [--user-agent <ua>] [--referrer <ref>]
 //!            [--title <t>] [--mute] [--volume <0..100>] <URL>
 //!
+//! Embedded options may also use `--name=value` form.
+//!
 //! Commands arrive as mpv-style JSON lines on stdin; events are JSON lines on
 //! stdout. stdin EOF terminates the process once playback is idle.
 
@@ -11,6 +13,7 @@
 use rustplay_engine as engine;
 #[cfg(not(target_os = "android"))]
 use rustplay_engine::proto::{parse_line, Command};
+#[cfg(not(target_os = "android"))]
 use rustplay_engine::Args;
 #[cfg(not(target_os = "android"))]
 use rustplay_engine::StreamOptions;
@@ -18,32 +21,6 @@ use rustplay_engine::StreamOptions;
 use std::io::BufRead;
 #[cfg(not(target_os = "android"))]
 use std::sync::mpsc;
-
-fn parse_args() -> Args {
-    let mut args = Args::default();
-    let mut it = std::env::args().skip(1);
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--wid" => {
-                let v = it.next().unwrap_or_default();
-                let v = v.trim_start_matches("0x");
-                args.wid = u64::from_str_radix(v, 16)
-                    .or_else(|_| v.parse().map(|n: u64| n).map_err(|_| ()))
-                    .ok();
-            }
-            "--user-agent" => args.user_agent = it.next(),
-            "--referrer" => args.referrer = it.next(),
-            "--title" => args.title = it.next(),
-            "--mute" => args.muted = true,
-            "--volume" => {
-                args.volume = it.next().and_then(|v| v.parse().ok());
-            }
-            other if !other.starts_with("--") => args.url = Some(other.to_string()),
-            _ => {}
-        }
-    }
-    args
-}
 
 #[cfg(not(target_os = "android"))]
 fn options(args: &Args) -> StreamOptions {
@@ -133,7 +110,7 @@ fn run_embedded(args: Args) -> Result<(), String> {
             {
                 return Ok(());
             }
-            std::thread::sleep(std::time::Duration::from_millis(8));
+            std::thread::sleep(std::time::Duration::from_millis(4));
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -185,9 +162,11 @@ fn main() {
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )
+        // stdout is the JSON-lines IPC protocol; diagnostics belong on stderr.
+        .with_writer(std::io::stderr)
         .init();
 
-    let args = parse_args();
+    let args = rustplay_engine::parse_args_from(std::env::args().skip(1));
     #[cfg(target_os = "android")]
     let result = {
         let _ = args;

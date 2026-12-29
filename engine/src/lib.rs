@@ -44,6 +44,63 @@ pub struct Args {
     pub volume: Option<f64>,
 }
 
+fn parse_wid(value: &str) -> Option<u64> {
+    let value = value.trim();
+    if let Some(hex) = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        return u64::from_str_radix(hex, 16).ok();
+    }
+    value
+        .parse::<u64>()
+        .ok()
+        .or_else(|| u64::from_str_radix(value, 16).ok())
+}
+
+/// Parses engine CLI arguments. Both `--name value` and `--name=value` forms
+/// are accepted because the Tauri host passes embedded options with `=`.
+pub fn parse_args_from<I>(args: I) -> Args
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut parsed = Args::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if let Some(value) = arg.strip_prefix("--wid=") {
+            parsed.wid = parse_wid(value);
+        } else if let Some(value) = arg.strip_prefix("--user-agent=") {
+            parsed.user_agent = Some(value.to_string());
+        } else if let Some(value) = arg.strip_prefix("--referrer=") {
+            parsed.referrer = Some(value.to_string());
+        } else if let Some(value) = arg.strip_prefix("--title=") {
+            parsed.title = Some(value.to_string());
+        } else if let Some(value) = arg.strip_prefix("--volume=") {
+            parsed.volume = value.parse().ok();
+        } else if let Some(value) = arg.strip_prefix("--mute=") {
+            parsed.muted = matches!(value, "1" | "true" | "yes");
+        } else {
+            match arg.as_str() {
+                "--wid" => {
+                    if let Some(value) = args.next() {
+                        parsed.wid = parse_wid(&value);
+                    }
+                }
+                "--user-agent" => parsed.user_agent = args.next(),
+                "--referrer" => parsed.referrer = args.next(),
+                "--title" => parsed.title = args.next(),
+                "--mute" => parsed.muted = true,
+                "--volume" => {
+                    parsed.volume = args.next().and_then(|value| value.parse().ok());
+                }
+                other if !other.starts_with("--") => parsed.url = Some(other.to_string()),
+                _ => {}
+            }
+        }
+    }
+    parsed
+}
+
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -127,8 +184,74 @@ impl<T> BoundedQueue<T> {
         self.receiver.lock().unwrap().recv().ok()
     }
 
+    /// Returns a queued item immediately when one is ready.
+    pub fn try_pop(&self) -> Option<T> {
+        self.receiver.lock().unwrap().try_recv().ok()
+    }
+
     /// Drops every queued item (used after a seek).
     pub fn clear(&self) {
         while self.receiver.lock().unwrap().try_recv().is_ok() {}
+    }
+}
+
+#[cfg(test)]
+mod args_tests {
+    use super::parse_args_from;
+
+    fn parse(args: &[&str]) -> super::Args {
+        parse_args_from(args.iter().map(|value| value.to_string()))
+    }
+
+    #[test]
+    fn parses_equals_form_used_by_tauri_embedded_launch() {
+        let args = parse(&[
+            "https://provider/live/u/p/1.m3u8",
+            "--wid=0x1a30754",
+            "--user-agent=Test UA",
+            "--referrer=https://example.com/ref",
+            "--title=Rust Player — News",
+            "--mute",
+            "--volume=42",
+        ]);
+        assert_eq!(
+            args.url.as_deref(),
+            Some("https://provider/live/u/p/1.m3u8")
+        );
+        assert_eq!(args.wid, Some(0x1a30754));
+        assert_eq!(args.user_agent.as_deref(), Some("Test UA"));
+        assert_eq!(args.referrer.as_deref(), Some("https://example.com/ref"));
+        assert_eq!(args.title.as_deref(), Some("Rust Player — News"));
+        assert!(args.muted);
+        assert_eq!(args.volume, Some(42.0));
+    }
+
+    #[test]
+    fn keeps_space_separated_form_working() {
+        let args = parse(&[
+            "--wid",
+            "0x2b",
+            "--user-agent",
+            "UA",
+            "--referrer",
+            "REF",
+            "--title",
+            "Title",
+            "--volume",
+            "75",
+            "https://provider/live/u/p/1.ts",
+        ]);
+        assert_eq!(args.wid, Some(0x2b));
+        assert_eq!(args.user_agent.as_deref(), Some("UA"));
+        assert_eq!(args.referrer.as_deref(), Some("REF"));
+        assert_eq!(args.title.as_deref(), Some("Title"));
+        assert_eq!(args.volume, Some(75.0));
+        assert_eq!(args.url.as_deref(), Some("https://provider/live/u/p/1.ts"));
+    }
+
+    #[test]
+    fn parses_decimal_windows_handle() {
+        let args = parse(&["--wid=12345", "https://provider/live/1.m3u8"]);
+        assert_eq!(args.wid, Some(12345));
     }
 }

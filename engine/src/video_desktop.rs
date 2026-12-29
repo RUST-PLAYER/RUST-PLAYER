@@ -70,6 +70,38 @@ fn present_frame<D: HasDisplayHandle, W: HasWindowHandle>(
         .map_err(|e| format!("surface present failed: {e}"))
 }
 
+/// Scales `frame` into a softbuffer RGBX pixel slice, preserving aspect ratio
+/// with black letterboxing. Writes directly into the presentation buffer to
+/// avoid a per-frame intermediate allocation on the embedded path.
+fn draw_scaled_pixels(buffer: &mut [u32], frame: &VideoFrame, dst_w: usize, dst_h: usize) {
+    buffer.fill(0);
+    let src_w = frame.width as usize;
+    let src_h = frame.height as usize;
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return;
+    }
+    let scale = (dst_w as f64 / src_w as f64).min(dst_h as f64 / src_h as f64);
+    let fit_w = ((src_w as f64 * scale).round() as usize).clamp(1, dst_w);
+    let fit_h = ((src_h as f64 * scale).round() as usize).clamp(1, dst_h);
+    let off_x = (dst_w - fit_w) / 2;
+    let off_y = (dst_h - fit_h) / 2;
+    let source_x: Vec<usize> = (0..fit_w)
+        .map(|x| (((x as f64 / scale) as usize).min(src_w - 1)) * 4)
+        .collect();
+    let rgba = &frame.rgba;
+    for y in 0..fit_h {
+        let src_y = ((y as f64 / scale) as usize).min(src_h - 1);
+        let src_row = src_y * src_w * 4;
+        let dst_row = (y + off_y) * dst_w + off_x;
+        let out_row = &mut buffer[dst_row..dst_row + fit_w];
+        for (out_px, src_x) in out_row.iter_mut().zip(source_x.iter()) {
+            let i = src_row + *src_x;
+            let px = &rgba[i..i + 4];
+            *out_px = (px[0] as u32) << 16 | (px[1] as u32) << 8 | px[2] as u32;
+        }
+    }
+}
+
 fn black_frame() -> VideoFrame {
     VideoFrame {
         rgba: vec![0; 4],
@@ -172,18 +204,47 @@ impl RawSink {
 impl VideoSink for RawSink {
     fn draw(&mut self, frame: &VideoFrame) {
         let (cw, ch) = self.client_size();
-        let frame = if cw > 0 && ch > 0 && (cw, ch) != (frame.width, frame.height) {
-            scale_frame(frame, cw, ch)
-        } else {
-            frame.clone()
+        if cw == 0 || ch == 0 {
+            return;
+        }
+        if self.size != (cw, ch) {
+            if let Err(err) = self
+                .surface
+                .resize(NonZeroU32::new(cw).unwrap(), NonZeroU32::new(ch).unwrap())
+            {
+                tracing::warn!("surface resize failed: {err}");
+                return;
+            }
+            self.size = (cw, ch);
+        }
+        let mut buffer = match self.surface.buffer_mut() {
+            Ok(buffer) => buffer,
+            Err(err) => {
+                tracing::warn!("surface buffer failed: {err}");
+                return;
+            }
         };
-        if let Err(err) = present_frame(&mut self.surface, &frame, &mut self.size) {
-            tracing::warn!("{err}");
+        draw_scaled_pixels(&mut buffer, frame, cw as usize, ch as usize);
+        if let Err(err) = buffer.present() {
+            tracing::warn!("surface present failed: {err}");
         }
     }
 
     fn clear(&mut self) {
-        if let Err(err) = present_frame(&mut self.surface, &black_frame(), &mut self.size) {
+        let (cw, ch) = self.client_size();
+        if cw == 0 || ch == 0 {
+            return;
+        }
+        if let Err(err) = present_frame(
+            &mut self.surface,
+            &VideoFrame {
+                rgba: vec![0; (cw * ch * 4) as usize],
+                width: cw,
+                height: ch,
+                pts: 0.0,
+            },
+            &mut self.size,
+        ) {
             tracing::warn!("{err}");
         }
     }

@@ -424,14 +424,14 @@ impl Source for FfmpegSource {
     fn next_frame(&mut self) -> Result<DecodedFrame, SourceError> {
         loop {
             // Decode whatever the decoders already have.
-            for track in self.video.as_mut() {
+            if let Some(track) = self.video.as_mut() {
                 for frame in track.receive_frames()? {
                     if matches!(frame, DecodedFrame::Video(_)) {
                         return Ok(frame);
                     }
                 }
             }
-            for track in self.audio.as_mut() {
+            if let Some(track) = self.audio.as_mut() {
                 for frame in track.receive_frames()? {
                     if matches!(frame, DecodedFrame::Audio(_)) {
                         return Ok(frame);

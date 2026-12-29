@@ -148,11 +148,17 @@
 
   // Listen above the player element too: the embedded mpv child surface can
   // intercept pointer movement before it reaches #side.
-  window.addEventListener('pointermove', showControls, { capture: true, passive: true });
-  window.addEventListener('mousemove', showControls, { capture: true, passive: true });
-  window.addEventListener('pointerdown', showControls, { capture: true, passive: true });
-  side.addEventListener('mousemove', showControls);
-  side.addEventListener('pointerdown', showControls);
+  function showControlsFromPointer(e) {
+    // Pressing Exit must not re-show the overlay under the cursor before
+    // mouseup, which would steal the click from the button.
+    if (e.target && e.target.closest && e.target.closest('#tv-fullscreen')) return;
+    showControls();
+  }
+  window.addEventListener('pointermove', showControlsFromPointer, { capture: true, passive: true });
+  window.addEventListener('mousemove', showControlsFromPointer, { capture: true, passive: true });
+  window.addEventListener('pointerdown', showControlsFromPointer, { capture: true, passive: true });
+  side.addEventListener('mousemove', showControlsFromPointer);
+  side.addEventListener('pointerdown', showControlsFromPointer);
   side.addEventListener('click', e => {
     if (isExpanded() && e.target === video) showControls();
   });
