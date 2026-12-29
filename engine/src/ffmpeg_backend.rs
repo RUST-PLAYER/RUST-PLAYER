@@ -119,7 +119,6 @@ pub fn open_source(url: &str, opts: &StreamOptions) -> Result<Box<dyn Source>, S
                 v_index as usize,
                 if v_dec.is_null() { None } else { Some(v_dec) },
                 "video",
-                opts.video_max_size,
             )
             .map_err(source_err)?,
         )
@@ -133,7 +132,6 @@ pub fn open_source(url: &str, opts: &StreamOptions) -> Result<Box<dyn Source>, S
                 a_index as usize,
                 if a_dec.is_null() { None } else { Some(a_dec) },
                 "audio",
-                None,
             )
             .map_err(source_err)?,
         )
@@ -172,21 +170,10 @@ struct Track {
     kind: ff::AVMediaType,
     ctx: *mut ff::AVCodecContext,
     time_base: f64,
-    dst_size: Option<(u32, u32)>,
     pending: std::collections::VecDeque<DecodedFrame>,
     sws: Option<*mut ff::SwsContext>,
+    video_out: Option<*mut ff::AVFrame>,
     swr: Option<*mut ff::SwrContext>,
-}
-
-fn fit_size(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
-    if src_w == 0 || src_h == 0 || (src_w <= max_w && src_h <= max_h) {
-        return (src_w.max(1), src_h.max(1));
-    }
-    let scale = (max_w as f64 / src_w as f64).min(max_h as f64 / src_h as f64);
-    (
-        ((src_w as f64 * scale).round() as u32).max(1),
-        ((src_h as f64 * scale).round() as u32).max(1),
-    )
 }
 
 unsafe impl Send for Track {}
@@ -197,7 +184,6 @@ impl Track {
         index: usize,
         decoder: Option<*const ff::AVCodec>,
         label: &str,
-        max_size: Option<(u32, u32)>,
     ) -> Result<Track, SourceError> {
         unsafe {
             if (*ic).nb_streams as usize <= index {
@@ -219,9 +205,12 @@ impl Track {
             )?;
             if (*ctx).codec_type == ff::AVMediaType::AVMEDIA_TYPE_VIDEO {
                 // Every video source (live channels, movies, series, UHD and
-                // VOD) uses this shared decoder. Auto worker threads let
+                // VOD) uses this shared decoder. Worker threads let
                 // high-frame-rate / 4K HEVC streams decode at real-time speed.
-                (*ctx).thread_count = 0;
+                let threads = std::thread::available_parallelism()
+                    .map(|n| n.get().min(8) as c_int)
+                    .unwrap_or(0);
+                (*ctx).thread_count = threads;
                 (*ctx).thread_type = ff::FF_THREAD_FRAME | ff::FF_THREAD_SLICE;
             }
             check(
@@ -229,14 +218,6 @@ impl Track {
                 "avcodec_open2",
             )?;
             let tb = (*st).time_base;
-            let dst_size = max_size.map(|(max_w, max_h)| {
-                fit_size(
-                    (*ctx).width.max(1) as u32,
-                    (*ctx).height.max(1) as u32,
-                    max_w,
-                    max_h,
-                )
-            });
             Ok(Track {
                 kind: (*ctx).codec_type,
                 ctx,
@@ -245,9 +226,9 @@ impl Track {
                 } else {
                     1.0 / 90_000.0
                 },
-                dst_size,
                 pending: std::collections::VecDeque::new(),
                 sws: None,
+                video_out: None,
                 swr: None,
             })
         }
@@ -296,55 +277,69 @@ impl Track {
     ) -> Result<Option<DecodedFrame>, SourceError> {
         let w = (*self.ctx).width.max(1) as usize;
         let h = (*self.ctx).height.max(1) as usize;
-        let (out_w, out_h) = match self.dst_size {
-            Some((w, h)) => (w as usize, h as usize),
-            None => (w, h),
-        };
         if self.sws.is_none() {
-            let src_format: ff::AVPixelFormat = std::mem::transmute((*frame).format);
-            let sws = ff::sws_getContext(
-                w as c_int,
-                h as c_int,
-                src_format,
-                out_w as c_int,
-                out_h as c_int,
-                ff::AVPixelFormat::AV_PIX_FMT_RGBA,
-                ff::SwsFlags::SWS_FAST_BILINEAR as c_int,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-            );
+            // Dynamic swscale context: keeps the source resolution and reads
+            // colour range/matrix metadata directly from every decoded frame.
+            let sws = ff::sws_alloc_context();
             if sws.is_null() {
-                return Err(SourceError::Failed("sws_getContext failed".into()));
+                return Err(SourceError::Failed("sws_alloc_context failed".into()));
+            }
+            (*sws).flags = ff::SwsFlags::SWS_BILINEAR as u32;
+            (*sws).threads = std::thread::available_parallelism()
+                .map(|n| n.get().min(16) as c_int)
+                .unwrap_or(0);
+            let out = ff::av_frame_alloc();
+            if out.is_null() {
+                ff::sws_freeContext(sws);
+                return Err(SourceError::Failed("av_frame_alloc failed".into()));
             }
             self.sws = Some(sws);
+            self.video_out = Some(out);
         }
-        let mut dst = vec![0u8; out_w * out_h * 4];
-        let dst_ptr = dst.as_mut_ptr();
-        let dst_stride = (out_w * 4) as c_int;
-        let mut dst_ptrs: [*mut u8; 1] = [dst_ptr];
-        let dst_strides: [c_int; 1] = [dst_stride];
+        let out = self.video_out.unwrap();
+        (*out).width = w as c_int;
+        (*out).height = h as c_int;
+        (*out).format = ff::AVPixelFormat::AV_PIX_FMT_RGBA as c_int;
+        // Preserve the stream's colour space, primaries and transfer curve;
+        // only expand the YUV range/matrix into full-range RGB for display.
+        (*out).colorspace = (*frame).colorspace;
+        (*out).color_primaries = (*frame).color_primaries;
+        (*out).color_trc = (*frame).color_trc;
+        (*out).color_range = ff::AVColorRange::AVCOL_RANGE_JPEG;
+        let len = w * h * 4;
+        let mut rgba = Vec::<u8>::with_capacity(len);
+        rgba.set_len(len);
+        let dst_ptr = rgba.as_mut_ptr();
+        (*out).data[0] = dst_ptr;
+        (*out).linesize[0] = (w * 4) as c_int;
         check(
-            ff::sws_scale(
-                self.sws.unwrap(),
-                (*frame).data.as_ptr() as *const *const u8,
-                (*frame).linesize.as_ptr(),
-                0,
-                h as c_int,
-                dst_ptrs.as_mut_ptr(),
-                dst_strides.as_ptr(),
-            ),
-            "sws_scale",
+            ff::sws_scale_frame(self.sws.unwrap(), out, frame),
+            "sws_scale_frame",
         )?;
+        if (*out).data[0] != dst_ptr {
+            // swscale allocated its own buffer; copy it out and release it so
+            // the next frame uses our caller-provided buffer again.
+            let row_bytes = w * 4;
+            let stride = (*out).linesize[0] as usize;
+            let src = (*out).data[0];
+            for y in 0..h {
+                std::ptr::copy_nonoverlapping(
+                    src.add(y * stride),
+                    rgba.as_mut_ptr().add(y * row_bytes),
+                    row_bytes,
+                );
+            }
+            ff::av_frame_unref(out);
+        }
         let pts = if (*frame).pts >= 0 {
             (*frame).pts as f64 * self.time_base
         } else {
             0.0
         };
         Ok(Some(DecodedFrame::Video(VideoFrame {
-            rgba: dst,
-            width: out_w as u32,
-            height: out_h as u32,
+            rgba,
+            width: w as u32,
+            height: h as u32,
             pts,
         })))
     }
@@ -421,6 +416,9 @@ impl Drop for Track {
         unsafe {
             if let Some(sws) = self.sws.take() {
                 ff::sws_freeContext(sws);
+            }
+            if let Some(mut out) = self.video_out.take() {
+                ff::av_frame_free(&mut out);
             }
             if let Some(mut swr) = self.swr.take() {
                 ff::swr_free(&mut swr);
@@ -529,6 +527,9 @@ impl Source for FfmpegSource {
                 track.pending.clear();
                 if let Some(sws) = track.sws.take() {
                     ff::sws_freeContext(sws);
+                }
+                if let Some(mut out) = track.video_out.take() {
+                    ff::av_frame_free(&mut out);
                 }
             }
             for track in self.audio.as_mut().into_iter() {

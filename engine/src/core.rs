@@ -247,11 +247,8 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn new(video_sink: Box<dyn VideoSink>, mut opts: StreamOptions) -> Self {
+    pub fn new(video_sink: Box<dyn VideoSink>, opts: StreamOptions) -> Self {
         let (event_tx, event_rx) = std::sync::mpsc::channel();
-        // Every video source (channels, movies, series) is converted at up to
-        // 1080p; full 4K RGBA conversion is too slow for 50 fps live streams.
-        opts.video_max_size.get_or_insert((1920, 1080));
         Self {
             video_sink,
             audio: None,

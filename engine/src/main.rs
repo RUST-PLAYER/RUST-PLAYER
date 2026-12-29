@@ -36,7 +36,6 @@ fn options(args: &Args) -> StreamOptions {
         user_agent: args.user_agent.clone(),
         referer: args.referrer.clone(),
         network_timeout: std::time::Duration::from_secs(20),
-        ..StreamOptions::default()
     }
 }
 
