@@ -806,6 +806,7 @@ impl EmbeddedPlayer {
         #[cfg(not(target_os = "android"))]
         set_opt("hwdec", "auto-copy");
         set_opt("hwdec-codecs", "all");
+        set_opt("vd-lavc-threads", "0");
         set_opt("audio-display", "no");
         set_opt("osd-level", "0");
         set_opt("osc", "no");

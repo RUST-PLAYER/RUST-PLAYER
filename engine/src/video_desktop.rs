@@ -345,6 +345,7 @@ pub mod standalone_support {
                     user_agent: self.args.user_agent.clone(),
                     referer: self.args.referrer.clone(),
                     network_timeout: std::time::Duration::from_secs(20),
+                    ..crate::StreamOptions::default()
                 };
                 let mut player = Player::new(sink, options);
                 if let Some(url) = self.args.url.clone() {

@@ -110,6 +110,9 @@ pub struct StreamOptions {
     pub user_agent: Option<String>,
     pub referer: Option<String>,
     pub network_timeout: Duration,
+    /// Maximum RGBA frame size handed to the sink. Defaults to 1920x1080 so
+    /// every decoder scales UHD frames in swscale instead of converting full 4K.
+    pub video_max_size: Option<(u32, u32)>,
 }
 
 /// Description of a demuxed media stream.
