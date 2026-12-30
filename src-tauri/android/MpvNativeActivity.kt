@@ -5,7 +5,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
+import android.view.Gravity
+import android.view.WindowManager
 import androidx.annotation.Keep
 import androidx.core.content.ContextCompat
 
@@ -16,6 +21,12 @@ class MpvNativeActivity : NativeActivity() {
     private var lastStatus: String = "starting"
     private var lastDetail: String = ""
     private var closed = false
+    private var embedded: Boolean = true
+    private var boundsX: Int = 0
+    private var boundsY: Int = 0
+    private var boundsWidth: Int = 0
+    private var boundsHeight: Int = 0
+    private var fullscreen: Boolean = false
 
     private val controlReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -34,6 +45,13 @@ class MpvNativeActivity : NativeActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sessionId = intent?.getStringExtra(EXTRA_SESSION).orEmpty()
+        embedded = intent?.getBooleanExtra(EXTRA_EMBEDDED, true) ?: true
+        boundsX = intent?.getIntExtra(EXTRA_BOUNDS_X, 0) ?: 0
+        boundsY = intent?.getIntExtra(EXTRA_BOUNDS_Y, 0) ?: 0
+        boundsWidth = intent?.getIntExtra(EXTRA_BOUNDS_WIDTH, 0) ?: 0
+        boundsHeight = intent?.getIntExtra(EXTRA_BOUNDS_HEIGHT, 0) ?: 0
+        fullscreen = !embedded || boundsWidth <= 0 || boundsHeight <= 0
+        applyWindowMode(fullscreen)
         ContextCompat.registerReceiver(
             this,
             controlReceiver,
@@ -44,6 +62,39 @@ class MpvNativeActivity : NativeActivity() {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         reportStatus(sessionId, "starting", "Opening native player")
+    }
+
+    private fun applyWindowMode(useFullscreen: Boolean) {
+        val w = window ?: return
+        w.setFormat(PixelFormat.TRANSLUCENT)
+        w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        val lp = w.attributes
+        if (useFullscreen) {
+            lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL.inv()
+            lp.width = WindowManager.LayoutParams.MATCH_PARENT
+            lp.height = WindowManager.LayoutParams.MATCH_PARENT
+            lp.x = 0
+            lp.y = 0
+        } else {
+            // Keep the player over the WebView's video placeholder while allowing
+            // touches outside the player window to reach the app underneath.
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            lp.gravity = Gravity.TOP or Gravity.START
+            lp.width = boundsWidth.coerceAtLeast(1)
+            lp.height = boundsHeight.coerceAtLeast(1)
+            lp.x = boundsX
+            lp.y = boundsY
+        }
+        w.attributes = lp
+        w.decorView.requestLayout()
+    }
+
+    @Keep
+    fun setPlayerFullscreen(useFullscreen: Boolean) {
+        runOnUiThread {
+            fullscreen = useFullscreen
+            applyWindowMode(useFullscreen)
+        }
     }
 
     @Keep
@@ -89,6 +140,11 @@ class MpvNativeActivity : NativeActivity() {
         const val EXTRA_ALLOW_HTTP = "rust_player.allow_http"
         const val EXTRA_SESSION = "rust_player.session"
         const val EXTRA_SLOT = "rust_player.slot"
+        const val EXTRA_EMBEDDED = "rust_player.embedded"
+        const val EXTRA_BOUNDS_X = "rust_player.bounds_x"
+        const val EXTRA_BOUNDS_Y = "rust_player.bounds_y"
+        const val EXTRA_BOUNDS_WIDTH = "rust_player.bounds_width"
+        const val EXTRA_BOUNDS_HEIGHT = "rust_player.bounds_height"
         const val EXTRA_STATUS = "rust_player.status"
         const val EXTRA_DETAIL = "rust_player.detail"
     }

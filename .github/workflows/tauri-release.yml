@@ -231,12 +231,15 @@ jobs:
           java-version: 21
       - name: Install Android NDK
         run: |
-          NDK_ARCHIVE="$RUNNER_TEMP/android-ndk-r27-linux.zip"
-          curl -fL https://dl.google.com/android/repository/android-ndk-r27-linux.zip -o "$NDK_ARCHIVE"
-          echo '5e5cd517bdb98d7e0faf2c494a3041291e71bdcc  '"$NDK_ARCHIVE" | sha1sum -c -
+          # Match mpv-android/buildscripts' pinned NDK (r30 / 30.0.16248370).
+          # libmpv.so links against the r30 libc++ ABI, so packaging NDK r27's
+          # older libc++_shared.so leaves unresolved C++ symbols at runtime.
+          NDK_ARCHIVE="$RUNNER_TEMP/android-ndk-r30-linux.zip"
+          curl -fL https://dl.google.com/android/repository/android-ndk-r30-linux.zip -o "$NDK_ARCHIVE"
+          echo '5107f898313790e449e87eee2183d9a20602dee9  '"$NDK_ARCHIVE" | sha1sum -c -
           unzip -q "$NDK_ARCHIVE" -d "$RUNNER_TEMP"
           mkdir -p "$ANDROID_HOME/ndk"
-          mv "$RUNNER_TEMP/android-ndk-r27" "$ANDROID_HOME/ndk/27.0.12077973"
+          mv "$RUNNER_TEMP/android-ndk-r30" "$ANDROID_HOME/ndk/30.0.16248370"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
@@ -277,7 +280,7 @@ jobs:
           MPV_ANDROID_PREFIX_CACHE: ${{ runner.temp }}/rust-player-mpv-prefix
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          export NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
+          export NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
           export ANDROID_NDK_HOME="$NDK_HOME"
           export ANDROID_NDK_ROOT="$NDK_HOME"
           ls -la "$NDK_HOME"

@@ -165,6 +165,20 @@ test('Android setup installs the Rust Player launcher icons before build', () =>
   assert.match(background, /#0A0A0A/i);
 });
 
+test('Android build pins NDK r30 matching the bundled libmpv libc++ ABI', () => {
+  assert.match(workflow, /android-ndk-r30-linux\.zip/);
+  assert.match(workflow, /5107f898313790e449e87eee2183d9a20602dee9/);
+  assert.match(workflow, /mv "\$RUNNER_TEMP\/android-ndk-r30" "\$ANDROID_HOME\/ndk\/30\.0\.16248370"/);
+  assert.match(workflow, /NDK_HOME="\$ANDROID_HOME\/ndk\/30\.0\.16248370"/);
+  assert.doesNotMatch(workflow, /android-ndk-r27|27\.0\.12077973/);
+});
+
+test('Android native player never deletes android-activity global references as local refs', () => {
+  const lib = fs.readFileSync(path.join(root, 'native-player/src/lib.rs'), 'utf8');
+  assert.match(lib, /new_global_ref\(&activity\)/);
+  assert.doesNotMatch(lib, /delete_local_ref\(activity\)/);
+});
+
 test('build caches are keyed by the pinned build scripts', () => {
   assert.match(workflow, /hashFiles\('scripts\/build-ffmpeg\.sh'\)/);
   assert.match(workflow, /hashFiles\('scripts\/package-android-native-player\.sh'\)/);

@@ -18,6 +18,24 @@ cp -R "$icons/." "$res/"
 mkdir -p "$java"
 cp "$root/src-tauri/android/MpvPlugin.kt" "$root/src-tauri/android/MpvNativeActivity.kt" "$java/"
 
+# Translucent overlay theme so the native player can sit above the app's video
+# placeholder (PiP) and expand to fullscreen without exposing a black backdrop.
+cat > "$res/values/player_theme.xml" <<'XML'
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.RustPlayer.PlayerOverlay" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+</resources>
+XML
+
 python3 - "$manifest" <<'PY'
 from pathlib import Path
 import sys
@@ -36,12 +54,16 @@ if name not in text:
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:exported="false"
             android:process=":player"
-            android:theme="@android:style/Theme.Material.NoActionBar">
+            android:theme="@style/Theme.RustPlayer.PlayerOverlay">
             <meta-data android:name="android.app.lib_name" android:value="rust_player_native" />
         </activity>
 '''
     if "</application>" not in text:
         raise SystemExit("Android manifest has no application element")
     text = text.replace("</application>", activity + "    </application>", 1)
+text = text.replace(
+    'android:theme="@android:style/Theme.Material.NoActionBar"',
+    'android:theme="@style/Theme.RustPlayer.PlayerOverlay"',
+)
 path.write_text(text, encoding="utf-8")
 PY

@@ -1893,6 +1893,17 @@ fn open_native_player(
 ) -> Result<NativePlayerLaunch, String> {
     let policy = validate_media_launch(&url, allow_local, allow_http)?;
     let slot_key = slot.unwrap_or_else(|| "main".into());
+    let bounds_value = bounds.unwrap_or(Value::Null);
+    let bounds_x = bounds_value.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let bounds_y = bounds_value.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
+    let bounds_width = bounds_value
+        .get("width")
+        .and_then(Value::as_i64)
+        .unwrap_or(0) as i32;
+    let bounds_height = bounds_value
+        .get("height")
+        .and_then(Value::as_i64)
+        .unwrap_or(0) as i32;
     let request = json!({
         "url": url,
         "userAgent": user_agent.unwrap_or_default(),
@@ -1901,7 +1912,10 @@ fn open_native_player(
         "muted": muted.unwrap_or(false),
         "isLive": is_live.unwrap_or(true),
         "embedded": embedded.unwrap_or(true),
-        "bounds": bounds,
+        "boundsX": bounds_x,
+        "boundsY": bounds_y,
+        "boundsWidth": bounds_width,
+        "boundsHeight": bounds_height,
         "slot": slot_key.clone(),
         "allowLocal": policy.allow_local,
         "allowHttp": policy.allow_http

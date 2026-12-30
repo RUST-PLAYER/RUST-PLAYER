@@ -31,6 +31,11 @@ class PlayArgs {
     var slot: String? = null
     var allowLocal: Boolean = false
     var allowHttp: Boolean = false
+    var embedded: Boolean = true
+    var boundsX: Int = 0
+    var boundsY: Int = 0
+    var boundsWidth: Int = 0
+    var boundsHeight: Int = 0
 }
 
 @TauriPlugin
@@ -124,6 +129,11 @@ class MpvPlugin(private val activity: Activity) : Plugin(activity) {
             putExtra(MpvNativeActivity.EXTRA_ALLOW_HTTP, args.allowHttp)
             putExtra(MpvNativeActivity.EXTRA_SESSION, session)
             putExtra(MpvNativeActivity.EXTRA_SLOT, slot)
+            putExtra(MpvNativeActivity.EXTRA_EMBEDDED, args.embedded)
+            putExtra(MpvNativeActivity.EXTRA_BOUNDS_X, args.boundsX)
+            putExtra(MpvNativeActivity.EXTRA_BOUNDS_Y, args.boundsY)
+            putExtra(MpvNativeActivity.EXTRA_BOUNDS_WIDTH, args.boundsWidth)
+            putExtra(MpvNativeActivity.EXTRA_BOUNDS_HEIGHT, args.boundsHeight)
         }
         try {
             activity.startActivity(intent)

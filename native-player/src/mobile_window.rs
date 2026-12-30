@@ -3,6 +3,7 @@ use eframe::egui;
 use std::time::{Duration, Instant};
 
 pub type StatusReporter = Box<dyn Fn(&str, &str) + Send>;
+pub type FullscreenSetter = Box<dyn Fn(bool) + Send>;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -11,18 +12,27 @@ pub struct MobileMpvWindow {
     player: Option<EmbeddedPlayer>,
     error: Option<String>,
     reporter: StatusReporter,
+    set_fullscreen: FullscreenSetter,
+    fullscreen: bool,
     last_status: String,
     last_detail: String,
     loading_since: Option<Instant>,
 }
 
 impl MobileMpvWindow {
-    pub fn new(request: LoadRequest, reporter: StatusReporter) -> Self {
+    pub fn new(
+        request: LoadRequest,
+        reporter: StatusReporter,
+        set_fullscreen: FullscreenSetter,
+        fullscreen: bool,
+    ) -> Self {
         Self {
             request: Some(request),
             player: None,
             error: None,
             reporter,
+            set_fullscreen,
+            fullscreen,
             last_status: String::new(),
             last_detail: String::new(),
             loading_since: None,
@@ -149,7 +159,7 @@ impl eframe::App for MobileMpvWindow {
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
                 if let Some(player) = self.player.as_mut() {
-                    action = player.show(ui, rect, false, true);
+                    action = player.show(ui, rect, false, self.fullscreen);
                 } else if let Some(error) = self.error.as_deref() {
                     ui.centered_and_justified(|ui| {
                         ui.colored_label(egui::Color32::LIGHT_RED, error);
@@ -166,8 +176,9 @@ impl eframe::App for MobileMpvWindow {
             }
         }
         if action.toggle_fullscreen {
-            // The native Android activity already fills the display; there is no
-            // separate windowed/fullscreen mode to toggle here.
+            self.fullscreen = !self.fullscreen;
+            (self.set_fullscreen)(self.fullscreen);
+            ctx.request_repaint();
         }
     }
 }

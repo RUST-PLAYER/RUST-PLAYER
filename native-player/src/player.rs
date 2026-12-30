@@ -6,18 +6,28 @@
 
 use crate::gl_loader;
 use crate::mpv_sys::{
-    self, cstr, mpv_event_end_file, mpv_event_property, mpv_handle, mpv_opengl_fbo,
-    mpv_opengl_init_params, mpv_render_context, mpv_render_param, MpvLib, MPV_END_FILE_REASON_EOF,
+    self, cstr, mpv_event_end_file, mpv_event_log_message, mpv_event_property, mpv_handle,
+    mpv_node, mpv_node_list, mpv_node_value, mpv_opengl_fbo, mpv_opengl_init_params,
+    mpv_render_context, mpv_render_param, MpvLib, MPV_END_FILE_REASON_EOF,
     MPV_END_FILE_REASON_ERROR, MPV_END_FILE_REASON_STOP, MPV_EVENT_END_FILE, MPV_EVENT_FILE_LOADED,
-    MPV_EVENT_NONE, MPV_EVENT_PLAYBACK_RESTART, MPV_EVENT_PROPERTY_CHANGE, MPV_EVENT_SEEK,
-    MPV_EVENT_START_FILE, MPV_EVENT_VIDEO_RECONFIG, MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG,
-    MPV_FORMAT_INT64, MPV_FORMAT_NONE, MPV_RENDER_API_TYPE_OPENGL,
-    MPV_RENDER_PARAM_ADVANCED_CONTROL, MPV_RENDER_PARAM_API_TYPE,
-    MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, MPV_RENDER_PARAM_FLIP_Y,
+    MPV_EVENT_LOG_MESSAGE, MPV_EVENT_NONE, MPV_EVENT_PLAYBACK_RESTART, MPV_EVENT_PROPERTY_CHANGE,
+    MPV_EVENT_SEEK, MPV_EVENT_START_FILE, MPV_EVENT_VIDEO_RECONFIG, MPV_FORMAT_DOUBLE,
+    MPV_FORMAT_FLAG, MPV_FORMAT_INT64, MPV_FORMAT_NODE, MPV_FORMAT_NODE_MAP, MPV_FORMAT_NONE,
+    MPV_FORMAT_STRING, MPV_RENDER_API_TYPE_OPENGL, MPV_RENDER_PARAM_ADVANCED_CONTROL,
+    MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, MPV_RENDER_PARAM_FLIP_Y,
     MPV_RENDER_PARAM_INVALID, MPV_RENDER_PARAM_OPENGL_FBO, MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
     MPV_RENDER_UPDATE_FRAME,
 };
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2};
+
+fn c_string(ptr: *const c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() }
+}
+use eframe::egui::{
+    self, Align2, Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2,
+};
 use glow::HasContext;
 use playback_policy::{FilteringProxy, PlaybackPolicy};
 use serde_json::Value;
@@ -135,7 +145,9 @@ impl GlBlitTarget {
             (VERT_GL120, FRAG_GL120)
         };
 
-        let program = gl.create_program().map_err(|e| format!("glCreateProgram: {e}"))?;
+        let program = gl
+            .create_program()
+            .map_err(|e| format!("glCreateProgram: {e}"))?;
         let vs = compile_shader(gl, glow::VERTEX_SHADER, vert_src)?;
         let fs = match compile_shader(gl, glow::FRAGMENT_SHADER, frag_src) {
             Ok(s) => s,
@@ -170,10 +182,8 @@ impl GlBlitTarget {
             -1.0,  1.0, 0.0, 1.0,
              1.0,  1.0, 1.0, 1.0,
         ];
-        let bytes: &[u8] = std::slice::from_raw_parts(
-            verts.as_ptr().cast::<u8>(),
-            std::mem::size_of_val(&verts),
-        );
+        let bytes: &[u8] =
+            std::slice::from_raw_parts(verts.as_ptr().cast::<u8>(), std::mem::size_of_val(&verts));
 
         let vao = gl
             .create_vertex_array()
@@ -238,8 +248,16 @@ impl GlBlitTarget {
             glow::UNSIGNED_BYTE,
             None,
         );
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MIN_FILTER,
+            glow::LINEAR as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MAG_FILTER,
+            glow::LINEAR as i32,
+        );
         gl.tex_parameter_i32(
             glow::TEXTURE_2D,
             glow::TEXTURE_WRAP_S,
@@ -683,7 +701,10 @@ impl SharedRender {
                     data: std::ptr::null_mut(),
                 },
             ];
-            let _ = (self.lib.render_context_render)(rc as *mut mpv_render_context, params.as_mut_ptr());
+            let _ = (self.lib.render_context_render)(
+                rc as *mut mpv_render_context,
+                params.as_mut_ptr(),
+            );
         }
 
         // Restore egui's target FBO before blitting the video quad into the widget rect.
@@ -696,7 +717,12 @@ impl SharedRender {
         gl.disable(glow::CULL_FACE);
         gl.disable(glow::BLEND);
         gl.enable(glow::SCISSOR_TEST);
-        gl.scissor(clip.left_px, clip.from_bottom_px, clip.width_px, clip.height_px);
+        gl.scissor(
+            clip.left_px,
+            clip.from_bottom_px,
+            clip.width_px,
+            clip.height_px,
+        );
         gl.viewport(vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px);
 
         gl.use_program(Some(blit.program));
@@ -742,13 +768,13 @@ unsafe fn init_gl_render_context(
         },
     ];
     let mut ctx: *mut mpv_render_context = std::ptr::null_mut();
-    let rc = (lib.render_context_create)(
-        &mut ctx,
-        mpv_handle as *mut mpv_handle,
-        params.as_mut_ptr(),
-    );
+    let rc =
+        (lib.render_context_create)(&mut ctx, mpv_handle as *mut mpv_handle, params.as_mut_ptr());
     if rc < 0 || ctx.is_null() {
-        return Err(format!("mpv_render_context_create failed: {}", lib.err_msg(rc)));
+        return Err(format!(
+            "mpv_render_context_create failed: {}",
+            lib.err_msg(rc)
+        ));
     }
     (lib.render_context_set_update_callback)(
         ctx,
@@ -784,6 +810,7 @@ pub struct EmbeddedPlayer {
     tracks_dirty: bool,
     pub last_load: Option<LoadRequest>,
     pub show_track_menu: bool,
+    last_error_log: Option<String>,
     _proxy: Option<FilteringProxy>,
 }
 
@@ -832,6 +859,7 @@ impl EmbeddedPlayer {
         set_opt("deinterlace", "auto");
         set_opt("background-color", "#000000");
 
+        let _ = unsafe { (lib.request_log_messages)(handle, cstr("warn").as_ptr()) };
         let rc = unsafe { (lib.initialize)(handle) };
         if rc < 0 {
             unsafe { (lib.terminate_destroy)(handle) };
@@ -867,7 +895,11 @@ impl EmbeddedPlayer {
         observe(OBS_HEIGHT, "height", MPV_FORMAT_INT64);
         observe(OBS_AID, "aid", MPV_FORMAT_INT64);
         observe(OBS_SID, "sid", MPV_FORMAT_INT64);
-        observe(OBS_CACHE_DURATION, "demuxer-cache-duration", MPV_FORMAT_DOUBLE);
+        observe(
+            OBS_CACHE_DURATION,
+            "demuxer-cache-duration",
+            MPV_FORMAT_DOUBLE,
+        );
 
         let shared = Arc::new(SharedRender {
             lib: Arc::clone(&lib),
@@ -894,6 +926,7 @@ impl EmbeddedPlayer {
             tracks_dirty: false,
             last_load: None,
             show_track_menu: false,
+            last_error_log: None,
             _proxy: None,
         })
     }
@@ -913,6 +946,7 @@ impl EmbeddedPlayer {
         self.state.error = None;
         self.state.audio_tracks.clear();
         self.state.sub_tracks.clear();
+        self.last_error_log = None;
         self.last_load = Some(req.clone());
 
         if self.shared.render_ready.load(Ordering::Acquire) {
@@ -939,14 +973,20 @@ impl EmbeddedPlayer {
             }
         };
         let whitelist = playback_policy::protocol_whitelist_for_url(&req.url, policy);
-        let lavf_options = match proxy.as_ref() {
-            Some(proxy) => format!("http_proxy={},protocol_whitelist={whitelist}", proxy.url()),
-            None => format!("protocol_whitelist={whitelist}"),
-        };
+        let mut lavf_options = vec![("protocol_whitelist", whitelist.to_string())];
+        if let Some(proxy) = proxy.as_ref() {
+            lavf_options.push(("http_proxy", proxy.url()));
+        }
         let proxy_url = proxy.as_ref().map(FilteringProxy::url).unwrap_or_default();
         if let Err(error) = self
             .try_set_prop_string("http-proxy", &proxy_url)
-            .and_then(|()| self.try_set_prop_string("stream-lavf-o", &lavf_options))
+            .and_then(|()| {
+                let entries: Vec<(&str, &str)> = lavf_options
+                    .iter()
+                    .map(|(key, value)| (*key, value.as_str()))
+                    .collect();
+                self.try_set_prop_string_map("stream-lavf-o", &entries)
+            })
         {
             self.fail_load(format!("Could not apply playback network policy: {error}"));
             return;
@@ -977,7 +1017,51 @@ impl EmbeddedPlayer {
             )
         };
         if rc < 0 {
-            Err(self.lib.err_msg(rc).to_string())
+            Err(format!("{name}: {}", self.lib.err_msg(rc)))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Sets a key/value-list option property. mpv rejects `MPV_FORMAT_STRING`
+    /// for these properties with MPV_ERROR_PROPERTY_FORMAT, so pass a
+    /// MPV_FORMAT_NODE_MAP instead.
+    fn try_set_prop_string_map(&self, name: &str, entries: &[(&str, &str)]) -> Result<(), String> {
+        let cn = cstr(name);
+        let keys: Vec<_> = entries.iter().map(|(key, _)| cstr(key)).collect();
+        let values: Vec<_> = entries.iter().map(|(_, value)| cstr(value)).collect();
+        let mut key_ptrs: Vec<*mut c_char> =
+            keys.iter().map(|key| key.as_ptr().cast_mut()).collect();
+        let mut value_nodes: Vec<mpv_node> = values
+            .iter()
+            .map(|value| mpv_node {
+                u: mpv_node_value {
+                    string: value.as_ptr().cast_mut(),
+                },
+                format: MPV_FORMAT_STRING,
+            })
+            .collect();
+        let mut list = mpv_node_list {
+            num: entries.len() as c_int,
+            values: value_nodes.as_mut_ptr(),
+            keys: key_ptrs.as_mut_ptr(),
+        };
+        let mut node = mpv_node {
+            u: mpv_node_value {
+                list: &mut list as *mut mpv_node_list,
+            },
+            format: MPV_FORMAT_NODE_MAP,
+        };
+        let rc = unsafe {
+            (self.lib.set_property)(
+                self.mpv_handle as *mut mpv_handle,
+                cn.as_ptr(),
+                MPV_FORMAT_NODE,
+                &mut node as *mut mpv_node as *mut c_void,
+            )
+        };
+        if rc < 0 {
+            Err(format!("{name}: {}", self.lib.err_msg(rc)))
         } else {
             Ok(())
         }
@@ -1097,10 +1181,7 @@ impl EmbeddedPlayer {
     fn get_prop_string(&self, name: &str) -> Option<String> {
         let cn = cstr(name);
         unsafe {
-            let p = (self.lib.get_property_string)(
-                self.mpv_handle as *mut mpv_handle,
-                cn.as_ptr(),
-            );
+            let p = (self.lib.get_property_string)(self.mpv_handle as *mut mpv_handle, cn.as_ptr());
             if p.is_null() {
                 return None;
             }
@@ -1115,11 +1196,7 @@ impl EmbeddedPlayer {
         let mut ptrs: Vec<*const c_char> = cstrings.iter().map(|s| s.as_ptr()).collect();
         ptrs.push(std::ptr::null());
         unsafe {
-            (self.lib.command_async)(
-                self.mpv_handle as *mut mpv_handle,
-                0,
-                ptrs.as_mut_ptr(),
-            );
+            (self.lib.command_async)(self.mpv_handle as *mut mpv_handle, 0, ptrs.as_mut_ptr());
         }
     }
 
@@ -1148,6 +1225,20 @@ impl EmbeddedPlayer {
             let ev = unsafe { &*ev_ptr };
             match ev.event_id {
                 MPV_EVENT_NONE => break,
+                MPV_EVENT_LOG_MESSAGE => {
+                    if !ev.data.is_null() {
+                        let msg = unsafe { &*(ev.data.cast::<mpv_event_log_message>()) };
+                        let level = c_string(msg.level);
+                        let text = c_string(msg.text);
+                        if !text.is_empty() {
+                            #[cfg(debug_assertions)]
+                            eprintln!("mpv {level}: {text}");
+                            if matches!(level.as_str(), "error" | "fatal" | "warn") {
+                                self.last_error_log = Some(format!("{text} ({level})"));
+                            }
+                        }
+                    }
+                }
                 MPV_EVENT_START_FILE => {
                     self.state.loading = true;
                     self.state.buffering = true;
@@ -1183,10 +1274,18 @@ impl EmbeddedPlayer {
                                 self.state.loaded = false;
                             }
                             MPV_END_FILE_REASON_ERROR => {
-                                self.state.error = Some(format!(
-                                    "Playback error: {}",
-                                    self.lib.err_msg(ef.error)
-                                ));
+                                let mut message =
+                                    format!("Playback error: {}", self.lib.err_msg(ef.error));
+                                if let Some(detail) = self
+                                    .last_error_log
+                                    .as_deref()
+                                    .map(crate::mobile_window::safe_detail)
+                                    .filter(|detail| !detail.is_empty())
+                                {
+                                    message.push_str(" — ");
+                                    message.push_str(&detail);
+                                }
+                                self.state.error = Some(message);
                                 self.state.loaded = false;
                             }
                             MPV_END_FILE_REASON_STOP => {}
@@ -1323,7 +1422,8 @@ impl EmbeddedPlayer {
         }
 
         // Paint black backdrop first.
-        ui.painter().rect_filled(rect, Rounding::ZERO, Color32::BLACK);
+        ui.painter()
+            .rect_filled(rect, Rounding::ZERO, Color32::BLACK);
 
         // Register OpenGL paint callback for mpv video surface.
         let shared = Arc::clone(&self.shared);
@@ -1360,7 +1460,9 @@ impl EmbeddedPlayer {
             action.toggle_fullscreen = true;
         } else if resp.clicked() {
             action.clicked_surface = true;
-            if !compact {
+            // On touch devices a tap should wake the controls overlay rather than
+            // pausing playback; Pause remains an explicit button in the menu.
+            if !compact && !cfg!(target_os = "android") {
                 self.toggle_pause();
             }
         }
@@ -1383,11 +1485,8 @@ impl EmbeddedPlayer {
 
         // Error overlay with retry.
         if let Some(err) = self.state.error.clone() {
-            ui.painter().rect_filled(
-                rect,
-                Rounding::ZERO,
-                Color32::from_black_alpha(190),
-            );
+            ui.painter()
+                .rect_filled(rect, Rounding::ZERO, Color32::from_black_alpha(190));
             let box_rect = Rect::from_center_size(
                 rect.center(),
                 Vec2::new((rect.width() - 32.0).min(420.0), 110.0),
@@ -1413,11 +1512,7 @@ impl EmbeddedPlayer {
             let top_bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 24.0));
             ui.painter()
                 .rect_filled(top_bar, Rounding::ZERO, Color32::from_black_alpha(140));
-            let label = if self.state.mute {
-                "MUTED"
-            } else {
-                "AUDIO"
-            };
+            let label = if self.state.mute { "MUTED" } else { "AUDIO" };
             let color = if self.state.mute {
                 Color32::from_rgb(180, 180, 180)
             } else {
@@ -1480,18 +1575,17 @@ impl EmbeddedPlayer {
                 Color32::from_rgba_unmultiplied(240, 240, 240, alpha),
             );
             if self.state.video_w > 0 && self.state.video_h > 0 {
-                let meta = if self.state.hwdec_current.is_empty()
-                    || self.state.hwdec_current == "no"
-                {
-                    format!("{}×{}", self.state.video_w, self.state.video_h)
-                } else {
-                    format!(
-                        "{}×{} · {}",
-                        self.state.video_w,
-                        self.state.video_h,
-                        self.state.hwdec_current.to_ascii_uppercase()
-                    )
-                };
+                let meta =
+                    if self.state.hwdec_current.is_empty() || self.state.hwdec_current == "no" {
+                        format!("{}×{}", self.state.video_w, self.state.video_h)
+                    } else {
+                        format!(
+                            "{}×{} · {}",
+                            self.state.video_w,
+                            self.state.video_h,
+                            self.state.hwdec_current.to_ascii_uppercase()
+                        )
+                    };
                 ui.painter().text(
                     top_rect.right_center() - Vec2::new(14.0, 0.0),
                     Align2::RIGHT_CENTER,
@@ -1503,10 +1597,8 @@ impl EmbeddedPlayer {
 
             // Bottom transport bar
             let bar_h = 66.0;
-            let bar_rect = Rect::from_min_max(
-                Pos2::new(rect.left(), rect.bottom() - bar_h),
-                rect.max,
-            );
+            let bar_rect =
+                Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - bar_h), rect.max);
             ui.painter().rect_filled(
                 bar_rect,
                 Rounding::ZERO,
@@ -1527,7 +1619,10 @@ impl EmbeddedPlayer {
                 let track_left = scrub_rect.left();
                 let track_w = scrub_rect.width().max(1.0);
                 ui.painter().line_segment(
-                    [Pos2::new(track_left, track_y), Pos2::new(scrub_rect.right(), track_y)],
+                    [
+                        Pos2::new(track_left, track_y),
+                        Pos2::new(scrub_rect.right(), track_y),
+                    ],
                     Stroke::new(4.0_f32, Color32::from_white_alpha((alpha_f * 55.0) as u8)),
                 );
                 let cache_frac = ((self.state.position + self.state.cache_duration)
@@ -1548,20 +1643,28 @@ impl EmbeddedPlayer {
                 );
                 ui.painter().circle_filled(
                     Pos2::new(thumb_x, track_y),
-                    if s_resp.hovered() || s_resp.dragged() { 6.5 } else { 5.0 },
+                    if s_resp.hovered() || s_resp.dragged() {
+                        6.5
+                    } else {
+                        5.0
+                    },
                     Color32::from_rgb(77, 163, 255),
                 );
-                if (s_resp.clicked() || s_resp.dragged()) && s_resp.interact_pointer_pos().is_some() {
+                if (s_resp.clicked() || s_resp.dragged()) && s_resp.interact_pointer_pos().is_some()
+                {
                     let px = s_resp.interact_pointer_pos().unwrap().x;
-                    let target = ((px - track_left) / track_w).clamp(0.0, 1.0) as f64
-                        * self.state.duration;
+                    let target =
+                        ((px - track_left) / track_w).clamp(0.0, 1.0) as f64 * self.state.duration;
                     self.seek_absolute(target);
                     self.state.last_interaction = now;
                 }
             }
 
             let controls_rect = Rect::from_min_max(
-                Pos2::new(inner.left(), inner.top() + if has_seek { 18.0 } else { 12.0 }),
+                Pos2::new(
+                    inner.left(),
+                    inner.top() + if has_seek { 18.0 } else { 12.0 },
+                ),
                 inner.max,
             );
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(controls_rect), |ui| {
@@ -1593,8 +1696,11 @@ impl EmbeddedPlayer {
                     } else {
                         let (dot_rect, _) =
                             ui.allocate_exact_size(Vec2::new(10.0, 10.0), Sense::hover());
-                        ui.painter()
-                            .circle_filled(dot_rect.center(), 4.0, Color32::from_rgb(239, 68, 68));
+                        ui.painter().circle_filled(
+                            dot_rect.center(),
+                            4.0,
+                            Color32::from_rgb(239, 68, 68),
+                        );
                         ui.label(
                             RichText::new("LIVE")
                                 .monospace()
@@ -1624,14 +1730,19 @@ impl EmbeddedPlayer {
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !is_fullscreen && ui.button("Fullscreen").clicked() {
+                        let mode_label = if is_fullscreen {
+                            "Exit fullscreen"
+                        } else {
+                            "Fullscreen"
+                        };
+                        if ui.button(mode_label).clicked() {
                             action.toggle_fullscreen = true;
                             self.state.last_interaction = now;
                         }
 
                         if has_seek {
-                            let speed_lbl = format!("{:.2}x", self.state.speed)
-                                .replace(".00x", "x");
+                            let speed_lbl =
+                                format!("{:.2}x", self.state.speed).replace(".00x", "x");
                             egui::ComboBox::from_id_salt(("speed", self.mpv_handle))
                                 .selected_text(speed_lbl)
                                 .width(56.0)
@@ -1661,7 +1772,10 @@ impl EmbeddedPlayer {
                                     let tracks = self.state.audio_tracks.clone();
                                     for t in tracks {
                                         if ui
-                                            .selectable_label(t.selected || t.id == self.state.aid, t.label)
+                                            .selectable_label(
+                                                t.selected || t.id == self.state.aid,
+                                                t.label,
+                                            )
                                             .clicked()
                                         {
                                             self.set_audio_track(t.id);
@@ -1676,16 +1790,16 @@ impl EmbeddedPlayer {
                                 .width(58.0)
                                 .show_ui(ui, |ui| {
                                     self.state.last_interaction = now;
-                                    if ui
-                                        .selectable_label(self.state.sid <= 0, "Off")
-                                        .clicked()
-                                    {
+                                    if ui.selectable_label(self.state.sid <= 0, "Off").clicked() {
                                         self.set_sub_track(0);
                                     }
                                     let tracks = self.state.sub_tracks.clone();
                                     for t in tracks {
                                         if ui
-                                            .selectable_label(t.selected || t.id == self.state.sid, t.label)
+                                            .selectable_label(
+                                                t.selected || t.id == self.state.sid,
+                                                t.label,
+                                            )
                                             .clicked()
                                         {
                                             self.set_sub_track(t.id);
@@ -1734,7 +1848,10 @@ fn draw_spinner(painter: &egui::Painter, center: Pos2, radius: f32, time: f64) {
         let alpha = ((i as f32 / segs as f32) * 230.0) as u8;
         painter.line_segment(
             [p0, p1],
-            Stroke::new(2.5_f32, Color32::from_rgba_unmultiplied(77, 163, 255, alpha)),
+            Stroke::new(
+                2.5_f32,
+                Color32::from_rgba_unmultiplied(77, 163, 255, alpha),
+            ),
         );
     }
 }

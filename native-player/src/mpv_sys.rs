@@ -28,6 +28,9 @@ pub const MPV_FORMAT_OSD_STRING: c_int = 2;
 pub const MPV_FORMAT_FLAG: c_int = 3;
 pub const MPV_FORMAT_INT64: c_int = 4;
 pub const MPV_FORMAT_DOUBLE: c_int = 5;
+pub const MPV_FORMAT_NODE: c_int = 6;
+pub const MPV_FORMAT_NODE_ARRAY: c_int = 7;
+pub const MPV_FORMAT_NODE_MAP: c_int = 8;
 
 // mpv_event_id (client.h)
 pub const MPV_EVENT_NONE: c_int = 0;
@@ -64,10 +67,43 @@ pub const MPV_RENDER_UPDATE_FRAME: u64 = 1 << 0;
 pub const MPV_RENDER_API_TYPE_OPENGL: &[u8] = b"opengl\0";
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub union mpv_node_value {
+    pub string: *mut c_char,
+    pub flag: c_int,
+    pub int64: i64,
+    pub double_: f64,
+    pub list: *mut mpv_node_list,
+    pub ba: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct mpv_node {
+    pub u: mpv_node_value,
+    pub format: c_int,
+}
+
+#[repr(C)]
+pub struct mpv_node_list {
+    pub num: c_int,
+    pub values: *mut mpv_node,
+    pub keys: *mut *mut c_char,
+}
+
+#[repr(C)]
 pub struct mpv_event_property {
     pub name: *const c_char,
     pub format: c_int,
     pub data: *mut c_void,
+}
+
+#[repr(C)]
+pub struct mpv_event_log_message {
+    pub prefix: *const c_char,
+    pub level: *const c_char,
+    pub text: *const c_char,
+    pub log_level: c_int,
 }
 
 #[repr(C)]
@@ -129,6 +165,7 @@ pub struct MpvLib {
         unsafe extern "C" fn(*mut mpv_handle, *const c_char, c_int, *mut c_void) -> c_int,
     pub get_property_string: unsafe extern "C" fn(*mut mpv_handle, *const c_char) -> *mut c_char,
     pub observe_property: unsafe extern "C" fn(*mut mpv_handle, u64, *const c_char, c_int) -> c_int,
+    pub request_log_messages: unsafe extern "C" fn(*mut mpv_handle, *const c_char) -> c_int,
     pub command: unsafe extern "C" fn(*mut mpv_handle, *mut *const c_char) -> c_int,
     pub command_async: unsafe extern "C" fn(*mut mpv_handle, u64, *mut *const c_char) -> c_int,
     pub wait_event: unsafe extern "C" fn(*mut mpv_handle, f64) -> *mut mpv_event,
@@ -136,8 +173,11 @@ pub struct MpvLib {
     pub free: unsafe extern "C" fn(*mut c_void),
     pub error_string: unsafe extern "C" fn(c_int) -> *const c_char,
     pub client_api_version: unsafe extern "C" fn() -> u64,
-    pub render_context_create:
-        unsafe extern "C" fn(*mut *mut mpv_render_context, *mut mpv_handle, *mut mpv_render_param) -> c_int,
+    pub render_context_create: unsafe extern "C" fn(
+        *mut *mut mpv_render_context,
+        *mut mpv_handle,
+        *mut mpv_render_param,
+    ) -> c_int,
     pub render_context_set_update_callback:
         unsafe extern "C" fn(*mut mpv_render_context, mpv_render_update_fn, *mut c_void),
     pub render_context_update: unsafe extern "C" fn(*mut mpv_render_context) -> u64,
@@ -215,11 +255,7 @@ fn candidate_paths() -> Vec<String> {
     #[cfg(target_os = "windows")]
     let names = ["libmpv-2.dll", "mpv-2.dll", "libmpv-1.dll", "mpv-1.dll"];
     #[cfg(target_os = "macos")]
-    let names = [
-        "libmpv.2.dylib",
-        "libmpv.dylib",
-        "libmpv.1.dylib",
-    ];
+    let names = ["libmpv.2.dylib", "libmpv.dylib", "libmpv.1.dylib"];
     #[cfg(target_os = "android")]
     let names = ["libmpv.so", "libmpv.so.2", "libmpv.so.1"];
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
@@ -277,6 +313,7 @@ unsafe fn load_from(path: &str) -> Result<Arc<MpvLib>, String> {
         get_property: load_sym(&lib, b"mpv_get_property\0")?,
         get_property_string: load_sym(&lib, b"mpv_get_property_string\0")?,
         observe_property: load_sym(&lib, b"mpv_observe_property\0")?,
+        request_log_messages: load_sym(&lib, b"mpv_request_log_messages\0")?,
         command: load_sym(&lib, b"mpv_command\0")?,
         command_async: load_sym(&lib, b"mpv_command_async\0")?,
         wait_event: load_sym(&lib, b"mpv_wait_event\0")?,
@@ -327,7 +364,10 @@ mod tests {
 
     #[test]
     fn structs_have_expected_alignment_and_sizes() {
-        assert_eq!(std::mem::size_of::<mpv_render_param>(), std::mem::size_of::<usize>() * 2);
+        assert_eq!(
+            std::mem::size_of::<mpv_render_param>(),
+            std::mem::size_of::<usize>() * 2
+        );
         assert_eq!(std::mem::size_of::<mpv_opengl_fbo>(), 16);
         assert!(std::mem::size_of::<mpv_event>() >= 24);
     }
