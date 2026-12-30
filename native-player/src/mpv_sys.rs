@@ -60,6 +60,7 @@ pub const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
 pub const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
 pub const MPV_RENDER_PARAM_ADVANCED_CONTROL: c_int = 10;
 pub const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
+pub const MPV_RENDER_PARAM_RENDERER: c_int = 23;
 
 // mpv_render_update_flag (render.h)
 pub const MPV_RENDER_UPDATE_FRAME: u64 = 1 << 0;

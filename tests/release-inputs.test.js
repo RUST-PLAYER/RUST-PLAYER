@@ -140,6 +140,24 @@ test('release checksums are generated safely for filenames containing spaces', (
   assert.doesNotMatch(workflow, /find \. -type f \| sort \| xargs sha256sum/);
 });
 
+test('Android release builds separate arm64-v8a, armeabi-v7a, and x86_64 APKs', () => {
+  const packageScript = fs.readFileSync(
+    path.join(root, 'scripts/package-android-native-player.sh'),
+    'utf8'
+  );
+  assert.match(
+    workflow,
+    /npm run tauri -- android build --apk --split-per-abi --target aarch64 armv7 x86_64/
+  );
+  for (const arch of ['arm64', 'armv7l', 'x86_64']) {
+    assert.match(packageScript, new RegExp(`for arch in [^\\n]*\\b${arch}\\b`));
+  }
+  for (const abi of ['arm64-v8a', 'armeabi-v7a', 'x86_64']) {
+    assert.match(packageScript, new RegExp(`copy_runtime \\S+ ${abi}`));
+    assert.ok(workflow.includes(`rust-player-android-${abi}.apk`), `missing release APK mapping for ${abi}`);
+  }
+});
+
 test('Android setup installs the Rust Player launcher icons before build', () => {
   const setupScript = fs.readFileSync(path.join(root, 'scripts/setup-android-player.sh'), 'utf8');
   const packageScript = fs.readFileSync(path.join(root, 'scripts/package-android-native-player.sh'), 'utf8');

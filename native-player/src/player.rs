@@ -16,7 +16,7 @@ use crate::mpv_sys::{
     MPV_FORMAT_STRING, MPV_RENDER_API_TYPE_OPENGL, MPV_RENDER_PARAM_ADVANCED_CONTROL,
     MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, MPV_RENDER_PARAM_FLIP_Y,
     MPV_RENDER_PARAM_INVALID, MPV_RENDER_PARAM_OPENGL_FBO, MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
-    MPV_RENDER_UPDATE_FRAME,
+    MPV_RENDER_PARAM_RENDERER, MPV_RENDER_UPDATE_FRAME,
 };
 
 fn c_string(ptr: *const c_char) -> String {
@@ -749,6 +749,10 @@ unsafe fn init_gl_render_context(
         get_proc_address_ctx: std::ptr::null_mut(),
     };
     let mut advanced: c_int = 0;
+    // The Android libmpv build ships libplacebo without LittleCMS 2, which makes
+    // the default gpu-next renderer log ICC errors for every video. Use the
+    // classic gpu renderer, which is also mpv-android's default.
+    let renderer = c"gpu";
     let mut params = [
         mpv_render_param {
             type_: MPV_RENDER_PARAM_API_TYPE,
@@ -757,6 +761,10 @@ unsafe fn init_gl_render_context(
         mpv_render_param {
             type_: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
             data: (&mut init_params as *mut mpv_opengl_init_params).cast::<c_void>(),
+        },
+        mpv_render_param {
+            type_: MPV_RENDER_PARAM_RENDERER,
+            data: renderer.as_ptr().cast_mut().cast::<c_void>(),
         },
         mpv_render_param {
             type_: MPV_RENDER_PARAM_ADVANCED_CONTROL,
@@ -811,6 +819,7 @@ pub struct EmbeddedPlayer {
     pub last_load: Option<LoadRequest>,
     pub show_track_menu: bool,
     last_error_log: Option<String>,
+    recent_error_logs: Vec<String>,
     _proxy: Option<FilteringProxy>,
 }
 
@@ -859,7 +868,8 @@ impl EmbeddedPlayer {
         set_opt("deinterlace", "auto");
         set_opt("background-color", "#000000");
 
-        let _ = unsafe { (lib.request_log_messages)(handle, cstr("warn").as_ptr()) };
+        let log_level = if cfg!(debug_assertions) { "v" } else { "warn" };
+        let _ = unsafe { (lib.request_log_messages)(handle, cstr(log_level).as_ptr()) };
         let rc = unsafe { (lib.initialize)(handle) };
         if rc < 0 {
             unsafe { (lib.terminate_destroy)(handle) };
@@ -927,6 +937,7 @@ impl EmbeddedPlayer {
             last_load: None,
             show_track_menu: false,
             last_error_log: None,
+            recent_error_logs: Vec::new(),
             _proxy: None,
         })
     }
@@ -947,6 +958,7 @@ impl EmbeddedPlayer {
         self.state.audio_tracks.clear();
         self.state.sub_tracks.clear();
         self.last_error_log = None;
+        self.recent_error_logs.clear();
         self.last_load = Some(req.clone());
 
         if self.shared.render_ready.load(Ordering::Acquire) {
@@ -960,6 +972,8 @@ impl EmbeddedPlayer {
 
     fn issue_load(&mut self, req: &LoadRequest) {
         self._proxy = None;
+        self.last_error_log = None;
+        self.recent_error_logs.clear();
         let policy = PlaybackPolicy::new(req.allow_local, req.allow_http);
         if let Err(error) = playback_policy::validate_media_url(&req.url, policy) {
             self.fail_load(error);
@@ -1232,9 +1246,16 @@ impl EmbeddedPlayer {
                         let text = c_string(msg.text);
                         if !text.is_empty() {
                             #[cfg(debug_assertions)]
-                            eprintln!("mpv {level}: {text}");
+                            eprintln!("mpv {level}: {}", crate::mobile_window::safe_detail(&text));
                             if matches!(level.as_str(), "error" | "fatal" | "warn") {
-                                self.last_error_log = Some(format!("{text} ({level})"));
+                                let entry = format!("{text} ({level})");
+                                if self.recent_error_logs.last() != Some(&entry) {
+                                    self.recent_error_logs.push(entry.clone());
+                                    if self.recent_error_logs.len() > 6 {
+                                        self.recent_error_logs.remove(0);
+                                    }
+                                }
+                                self.last_error_log = Some(entry);
                             }
                         }
                     }
@@ -1276,12 +1297,20 @@ impl EmbeddedPlayer {
                             MPV_END_FILE_REASON_ERROR => {
                                 let mut message =
                                     format!("Playback error: {}", self.lib.err_msg(ef.error));
-                                if let Some(detail) = self
-                                    .last_error_log
-                                    .as_deref()
-                                    .map(crate::mobile_window::safe_detail)
-                                    .filter(|detail| !detail.is_empty())
-                                {
+                                let detail = if !self.recent_error_logs.is_empty() {
+                                    self.recent_error_logs
+                                        .iter()
+                                        .map(|entry| crate::mobile_window::safe_detail(entry))
+                                        .filter(|entry| !entry.is_empty())
+                                        .collect::<Vec<_>>()
+                                        .join(" | ")
+                                } else {
+                                    self.last_error_log
+                                        .as_deref()
+                                        .map(crate::mobile_window::safe_detail)
+                                        .unwrap_or_default()
+                                };
+                                if !detail.is_empty() {
                                     message.push_str(" — ");
                                     message.push_str(&detail);
                                 }

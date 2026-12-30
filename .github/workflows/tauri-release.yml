@@ -286,7 +286,7 @@ jobs:
           ls -la "$NDK_HOME"
           npm run tauri -- android init --ci
           bash scripts/package-android-native-player.sh
-          npm run tauri -- android build --apk --target aarch64 armv7 x86_64
+          npm run tauri -- android build --apk --split-per-abi --target aarch64 armv7 x86_64
       - name: Sign APK
         env:
           KEYSTORE_B64: ${{ secrets.PULSE_ANDROID_KEYSTORE_BASE64 }}
