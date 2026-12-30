@@ -616,21 +616,34 @@ test('fallback image loader contacts a local image only with explicit local HTTP
   }
 });
 
-function newPlaylistFixture(tauriCore) {
+function newPlaylistFixture(tauriCore, options = {}) {
   const elements = new Map();
   function $(selector) {
-    if (!elements.has(selector)) elements.set(selector, {
-      value:'', textContent:'', innerHTML:'', checked:false, disabled:false,
-      focus(){}, addEventListener(){}, dataset:{}, classList:{add(){},remove(){},contains(){return false}}
-    });
+    if (!elements.has(selector)) {
+      const classes = new Set();
+      elements.set(selector, {
+        value:'', textContent:'', innerHTML:'', checked:false, disabled:false, hidden:false,
+        focus(){}, addEventListener(){}, dataset:{},
+        classList:{
+          add(...names){names.forEach(name => classes.add(name))},
+          remove(...names){names.forEach(name => classes.delete(name))},
+          toggle(name, force){const on = force === undefined ? !classes.has(name) : Boolean(force); on ? classes.add(name) : classes.delete(name); return on},
+          contains(name){return classes.has(name)}
+        }
+      });
+    }
     return elements.get(selector);
   }
   let stored = [];
+  const flags = { loaded:0, checked:0, showed:[] };
   const context = vm.createContext({
-    $, URL, encodeURIComponent, PulseFormats, AbortSignal, TextDecoder, Uint8Array, Blob, atob,
-    A:null, base:'', cache:{}, exp:'', unl:false, xmlCache:new Map(), np:{},
+    $, URL, encodeURIComponent, PulseFormats, PulsePlaylist: options.PulsePlaylist || require('../playlist-check'),
+    AbortSignal, TextDecoder, Uint8Array, Blob, atob, esc:value => String(value ?? ''),
+    A:null, base:'', cache:{}, exp:'', unl:false, xmlCache:new Map(), np:{}, flags,
     store:{get:()=>stored,set:a=>{stored=structuredClone(a)}},
-    show(){}, checkSaved(){}, loadCatalog:async()=>{}, closePlaylistForm(){},
+    show(screen){flags.showed.push(screen)},
+    loadCatalog:async()=>{flags.loaded++},
+    closePlaylistForm(){flags.closed++},
     errorText(error,fallback='Something went wrong. Try again.'){
       let text='';
       if(typeof error==='string')text=error;
@@ -639,14 +652,166 @@ function newPlaylistFixture(tauriCore) {
       text=text.trim();
       return text||fallback;
     },
-    tauriCore, window:{}, fetch:async()=>{throw new Error('browser fetch must not be used')},
+    tauriCore, window:{}, fetch:options.fetch || (async()=>{throw new Error('browser fetch must not be used')}),
     structuredClone
   });
   const networkCode = html.slice(html.indexOf('function accountNetworkUrls'), html.indexOf('let A=null'));
-  const formCode = html.slice(html.indexOf('let editingIndex=null'), html.indexOf('const K={'));
+  let formCode = html.slice(html.indexOf('let editingIndex=null'), html.indexOf('const K={'));
+  const checkSavedCode = formCode.slice(formCode.indexOf('function checkSaved(){'), formCode.indexOf("$('#retry-check').onclick=checkSaved;"));
+  formCode = formCode.replace(checkSavedCode, 'function checkSaved(){flags.checked++;}\n');
   vm.runInContext(networkCode + '\n' + formCode, context);
-  return {context,$,get:()=>stored};
+  return {context,$,get:()=>stored,flags};
 }
+
+test('new Xtream playlist saves and connects through the native bridge with consent', async () => {
+  const calls = [];
+  const f = newPlaylistFixture(() => async (name, args) => {
+    calls.push({ name, args });
+    if (name === 'check_xtream') {
+      return {
+        url: 'http://provider.test:8080',
+        userInfo: { auth: 1, status: 'Active', exp_date: '1924992000', active_cons: 1, max_connections: 2 }
+      };
+    }
+    throw new Error(`unexpected command ${name}`);
+  });
+  f.$('#f-type').value = 'xtream';
+  f.$('#f-name').value = 'Synthetic provider';
+  f.$('#f-url').value = 'provider.test:8080/player_api.php?username=old';
+  f.$('#f-user').value = 'synthetic';
+  f.$('#f-pass').value = 'synthetic-secret';
+  f.$('#f-save-pass').checked = true;
+  f.$('#f-http-ok').checked = true;
+  f.$('#f-local').checked = true;
+  await f.$('#go').onclick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, 'check_xtream');
+  assert.equal(calls[0].args.url, 'http://provider.test:8080/player_api.php?username=old');
+  assert.equal(calls[0].args.allowPrivate, true);
+  assert.equal(calls[0].args.allowHttp, true);
+  assert.deepEqual(f.get(), [{
+    type:'xtream', name:'Synthetic provider', url:'http://provider.test:8080', user:'synthetic',
+    allowLocal:true, allowHttp:true, pass:'synthetic-secret', savePassword:true
+  }]);
+  assert.equal(f.$('#err').textContent, '');
+  assert.equal(f.$('#go').disabled, false);
+  assert.equal(f.$('#go').textContent, 'Save and connect');
+  assert.deepEqual(f.flags, { loaded:1, checked:1, showed:['home'] });
+  assert.equal(f.context.A.pass, 'synthetic-secret');
+  assert.equal(f.context.A.url, 'http://provider.test:8080');
+});
+
+test('new Xtream playlist without remember connects but does not store the password', async () => {
+  const f = newPlaylistFixture(() => async name => {
+    assert.equal(name, 'check_xtream');
+    return { url: 'https://provider.test', userInfo: { auth: 1 } };
+  });
+  f.$('#f-type').value = 'xtream';
+  f.$('#f-url').value = 'https://provider.test';
+  f.$('#f-user').value = 'synthetic';
+  f.$('#f-pass').value = 'synthetic-secret';
+  await f.$('#go').onclick();
+  assert.equal(f.get().length, 1);
+  assert.equal(f.get()[0].pass, undefined);
+  assert.equal(f.get()[0].savePassword, undefined);
+  assert.equal(f.context.A.pass, 'synthetic-secret');
+  assert.equal(f.$('#err').textContent, '');
+});
+
+test('M3U URL saves and connects through native parse and fetch commands', async () => {
+  const calls = [];
+  const f = newPlaylistFixture(() => async (name, args) => {
+    calls.push({ name, args });
+    if (name === 'http_request') return '#EXTM3U\n#EXTINF:-1,Synthetic\nhttps://stream.test/live.m3u8';
+    if (name === 'parse_m3u') {
+      return {
+        guideUrl: '',
+        live: { cats:[{ category_id:'1', category_name:'News' }], list:[{ stream_id:'1', name:'Synthetic', category_id:'1' }] },
+        vod: { cats:[], list:[] },
+        series: { cats:[], list:[] }
+      };
+    }
+    throw new Error(`unexpected command ${name}`);
+  });
+  f.$('#f-type').value = 'm3u';
+  f.$('#f-url').value = 'https://provider.test/list.m3u8';
+  await f.$('#go').onclick();
+  assert.equal(calls[0].name, 'http_request');
+  assert.equal(calls[0].args.url, 'https://provider.test/list.m3u8');
+  assert.equal(calls[0].args.responseType, 'text');
+  assert.equal(calls[1].name, 'parse_m3u');
+  assert.equal(f.get().length, 1);
+  assert.equal(f.get()[0].type, 'm3u');
+  assert.equal(f.get()[0].url, 'https://provider.test/list.m3u8');
+  assert.equal(f.context.A.type, 'm3u');
+  assert.deepEqual(f.flags, { loaded:0, checked:1, showed:['home'] });
+});
+
+test('Stalker portal saves and connects through native portal requests', async () => {
+  const calls = [];
+  const f = newPlaylistFixture(() => async (name, args) => {
+    calls.push({ name, args });
+    assert.equal(name, 'stalker_request');
+    if (args.params.includes('action=handshake')) return { js:{ token:'synthetic-token' } };
+    if (args.params.includes('action=get_genres')) return { js:[{ id:'1', title:'News' }] };
+    if (args.params.includes('action=get_all_channels')) {
+      return { js:{ data:[{ id:'100', name:'Synthetic channel', cmd:'ffmpeg http://stream.test/live/100', tv_genre_id:'1' }] } };
+    }
+    throw new Error(`unexpected params ${args.params}`);
+  });
+  f.$('#f-type').value = 'stalker';
+  f.$('#f-url').value = 'https://portal.test/c/';
+  f.$('#f-mac').value = '00:1A:79:00:00:01';
+  await f.$('#go').onclick();
+  assert.equal(calls.length, 3);
+  for (const call of calls) {
+    assert.equal(call.args.allowPrivate, false);
+    assert.equal(call.args.allowHttp, false);
+  }
+  assert.equal(f.get().length, 1);
+  assert.equal(f.get()[0].type, 'stalker');
+  assert.equal(f.get()[0].url, 'https://portal.test/c');
+  assert.equal(f.get()[0].mac, '00:1A:79:00:00:01');
+  assert.equal(f.context.A.token, 'synthetic-token');
+  assert.deepEqual(f.flags, { loaded:0, checked:1, showed:['home'] });
+});
+
+test('Browser fallback saves and connects to an explicitly consented local Xtream test server', async () => {
+  const http = require('node:http');
+  let hits = 0;
+  const server = http.createServer((req, res) => {
+    hits++;
+    const url = new URL(req.url, 'http://127.0.0.1');
+    assert.equal(url.pathname, '/player_api.php');
+    assert.equal(url.searchParams.get('username'), 'synthetic');
+    assert.equal(url.searchParams.get('password'), 'synthetic-secret');
+    const body = JSON.stringify({ user_info: { auth: 1, status: 'Active', exp_date: '1924992000' } });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(body);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+  try {
+    const f = newPlaylistFixture(() => null, { fetch });
+    f.$('#f-type').value = 'xtream';
+    f.$('#f-name').value = 'Local synthetic';
+    f.$('#f-url').value = `http://127.0.0.1:${port}`;
+    f.$('#f-user').value = 'synthetic';
+    f.$('#f-pass').value = 'synthetic-secret';
+    f.$('#f-save-pass').checked = true;
+    f.$('#f-http-ok').checked = true;
+    f.$('#f-local').checked = true;
+    await f.$('#go').onclick();
+    assert.equal(hits, 1);
+    assert.equal(f.get().length, 1);
+    assert.equal(f.get()[0].url, `http://127.0.0.1:${port}`);
+    assert.equal(f.get()[0].pass, 'synthetic-secret');
+    assert.equal(f.$('#err').textContent, '');
+    assert.deepEqual(f.flags, { loaded:1, checked:1, showed:['home'] });
+  } finally {
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); });
+  }
+});
 
 test('new Xtream playlist surfaces native string errors instead of silently resetting', async () => {
   let calls = 0;

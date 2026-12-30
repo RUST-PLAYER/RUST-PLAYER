@@ -2116,9 +2116,9 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        allowed_image_mime, image_request, resolve_redirect_url, same_origin, send_get,
-        validate_fetch_url, validate_media_launch, FetchOptions, XmlCache, XML_CACHE_MAX_ENTRIES,
-        XML_CACHE_TTL,
+        allowed_image_mime, check_xtream, image_request, resolve_redirect_url, same_origin,
+        send_get, validate_fetch_url, validate_media_launch, FetchOptions, XmlCache,
+        XML_CACHE_MAX_ENTRIES, XML_CACHE_TTL,
     };
     use base64::Engine as _;
     use std::io::{Read, Write};
@@ -2449,6 +2449,65 @@ mod tests {
                 "{headers}"
             );
         }
+    }
+
+    #[test]
+    fn check_xtream_connects_with_consent_and_rejects_bad_credentials() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request_headers(&mut stream);
+            let body = br#"{"user_info":{"auth":1,"status":"Active"}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.write_all(body).unwrap();
+            request
+        });
+        let result = tauri::async_runtime::block_on(check_xtream(
+            format!("http://127.0.0.1:{port}/player_api.php?old=1"),
+            "synthetic".into(),
+            "synthetic-secret".into(),
+            Some(true),
+            Some(true),
+        ))
+        .expect("consented local Xtream server should connect");
+        assert_eq!(result["url"], format!("http://127.0.0.1:{port}"));
+        assert_eq!(result["userInfo"]["auth"], 1);
+        let request = server.join().unwrap();
+        assert!(request.starts_with("GET /player_api.php?"), "{request}");
+        assert!(request.contains("username=synthetic"), "{request}");
+        assert!(
+            request.contains("password=synthetic-secret"),
+            "{request}"
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = read_request_headers(&mut stream);
+            let body = br#"{"user_info":{"auth":0}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.write_all(body).unwrap();
+        });
+        let error = tauri::async_runtime::block_on(check_xtream(
+            format!("http://127.0.0.1:{port}"),
+            "synthetic".into(),
+            "wrong-secret".into(),
+            Some(true),
+            Some(true),
+        ))
+        .expect_err("auth=0 must be rejected");
+        assert_eq!(error, "Username or password rejected.");
+        server.join().unwrap();
     }
 
     #[test]
