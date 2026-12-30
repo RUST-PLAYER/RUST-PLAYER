@@ -1131,6 +1131,10 @@ mod embedded_player {
     use tauri::{AppHandle, Emitter, Manager};
     use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::Graphics::Gdi::ClientToScreen;
+    #[cfg(target_pointer_width = "64")]
+    type WindowLong = isize;
+    #[cfg(target_pointer_width = "32")]
+    type WindowLong = i32;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowLongPtrW, IsIconic, SetParent, SetWindowLongPtrW,
         SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW,
@@ -1206,7 +1210,7 @@ mod embedded_player {
                 | WS_CLIPCHILDREN.0
                 | WS_CLIPSIBLINGS.0
                 | WS_VISIBLE.0;
-            SetWindowLongPtrW(child, GWL_STYLE, style as isize);
+            SetWindowLongPtrW(child, GWL_STYLE, style as WindowLong);
 
             let current_ex = GetWindowLongPtrW(child, GWL_EXSTYLE) as u32;
             let ex_style = (current_ex
@@ -1216,7 +1220,7 @@ mod embedded_player {
                     | WS_EX_DLGMODALFRAME.0))
                 | WS_EX_TOOLWINDOW.0
                 | WS_EX_NOACTIVATE.0;
-            SetWindowLongPtrW(child, GWL_EXSTYLE, ex_style as isize);
+            SetWindowLongPtrW(child, GWL_EXSTYLE, ex_style as WindowLong);
 
             // WebView2 renders through DirectComposition above child HWNDs,
             // so the video surface is a borderless top-level overlay placed
@@ -2530,10 +2534,7 @@ mod tests {
         let request = server.join().unwrap();
         assert!(request.starts_with("GET /player_api.php?"), "{request}");
         assert!(request.contains("username=synthetic"), "{request}");
-        assert!(
-            request.contains("password=synthetic-secret"),
-            "{request}"
-        );
+        assert!(request.contains("password=synthetic-secret"), "{request}");
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

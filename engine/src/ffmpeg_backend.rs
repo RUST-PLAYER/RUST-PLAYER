@@ -9,7 +9,7 @@ use crate::core::{Source, SourceError};
 use crate::{AudioFrame, DecodedFrame, MediaInfo, StreamOptions, VideoFrame};
 use ffmpeg_sys_next as ff;
 use playback_policy::FilteringProxy;
-use std::ffi::{c_int, CString};
+use std::ffi::{c_char, c_int, CString};
 
 struct FormatContext(*mut ff::AVFormatContext);
 
@@ -86,7 +86,7 @@ fn create_swr(
 }
 
 fn err_to_string(code: c_int) -> String {
-    let mut buf = [0i8; 128];
+    let mut buf = [0 as c_char; 128];
     unsafe {
         if ff::av_strerror(code, buf.as_mut_ptr(), buf.len()) == 0 {
             std::ffi::CStr::from_ptr(buf.as_ptr())
