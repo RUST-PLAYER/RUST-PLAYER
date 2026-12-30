@@ -47,7 +47,7 @@
 - **Small footprint:** Tauri v2 hosts the original HTML/CSS/JavaScript interface in the operating system WebView instead of bundling Electron.
 
 <p align="center">
-  <img src="docs/pulse-player-browse.png" alt="Rust Player live TV browser and playback controls" width="800">
+  <img src="docs/rust-player-browse.png" alt="Rust Player live TV browser and playback controls" width="800">
 </p>
 
 ---
