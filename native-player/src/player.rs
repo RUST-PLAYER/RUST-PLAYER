@@ -34,6 +34,108 @@ use serde_json::Value;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Providers commonly reject the default libmpv User-Agent. Keep the same
+/// player-identifying default used by other IPTV clients unless the user
+/// configured an explicit override.
+const DEFAULT_USER_AGENT: &str = "VLC/3.0.20 LibVLC/3.0.20";
+const LIVE_FORMATS: [&str; 3] = ["m3u8", "ts", "flv"];
+const RECONNECT_ATTEMPTS: u32 = 5;
+const MAX_RECONNECT_BACKOFF: Duration = Duration::from_secs(8);
+const STABLE_PLAYBACK: Duration = Duration::from_secs(30);
+
+/// Builds the live-format rotation order, preserving query/fragment. Matches
+/// the desktop engine's bounded reconnect/rotation behavior.
+pub fn format_candidates(url: &str) -> Vec<String> {
+    let path_end = url.find(['?', '#']).unwrap_or(url.len());
+    let path = &url[..path_end];
+    let Some(dot) = path.rfind('.') else {
+        return vec![url.to_string()];
+    };
+    let current = &path[dot + 1..];
+    if current.is_empty() || current.contains('/') {
+        return vec![url.to_string()];
+    }
+    let current_lower = current.to_ascii_lowercase();
+    let Some(start) = LIVE_FORMATS
+        .iter()
+        .position(|format| *format == current_lower)
+    else {
+        return vec![url.to_string()];
+    };
+    let suffix = &url[path_end..];
+    let prefix = &url[..dot + 1];
+    (0..LIVE_FORMATS.len())
+        .map(|offset| {
+            let format = LIVE_FORMATS[(start + offset) % LIVE_FORMATS.len()];
+            format!("{prefix}{format}{suffix}")
+        })
+        .collect()
+}
+
+fn format_label(url: &str) -> &str {
+    let path_end = url.find(['?', '#']).unwrap_or(url.len());
+    url[..path_end]
+        .rsplit_once('.')
+        .map(|(_, extension)| extension)
+        .unwrap_or("unknown")
+}
+
+fn reconnect_backoff(attempt: u32) -> Duration {
+    let shift = attempt.saturating_sub(1).min(4);
+    Duration::from_millis(1000u64 << shift).min(MAX_RECONNECT_BACKOFF)
+}
+
+struct FailureAction {
+    attempt: u32,
+    delay: Duration,
+    switched: bool,
+}
+
+struct RotationPlan {
+    candidates: Vec<String>,
+    index: usize,
+    failures: u32,
+}
+
+impl RotationPlan {
+    fn new(url: &str) -> Self {
+        Self {
+            candidates: format_candidates(url),
+            index: 0,
+            failures: 0,
+        }
+    }
+
+    fn current(&self) -> &str {
+        &self.candidates[self.index]
+    }
+
+    fn record_failure(&mut self) -> FailureAction {
+        let attempt = self.failures + 1;
+        let delay = reconnect_backoff(attempt);
+        let mut switched = false;
+        if attempt >= RECONNECT_ATTEMPTS {
+            self.failures = 0;
+            if self.candidates.len() > 1 {
+                self.index = (self.index + 1) % self.candidates.len();
+                switched = true;
+            }
+        } else {
+            self.failures = attempt;
+        }
+        FailureAction {
+            attempt,
+            delay,
+            switched,
+        }
+    }
+
+    fn reset_failures(&mut self) {
+        self.failures = 0;
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct TrackInfo {
@@ -80,6 +182,7 @@ pub struct PlayerState {
     pub sub_tracks: Vec<TrackInfo>,
     pub hwdec_current: String,
     pub error: Option<String>,
+    pub status_detail: Option<String>,
     pub last_interaction: f64,
 }
 
@@ -108,6 +211,7 @@ impl Default for PlayerState {
             sub_tracks: Vec::new(),
             hwdec_current: String::new(),
             error: None,
+            status_detail: None,
             last_interaction: -10.0,
         }
     }
@@ -174,7 +278,18 @@ impl GlBlitTarget {
 
         let u_tex = gl.get_uniform_location(program, "u_tex");
 
-        // Fullscreen quad: (x, y, u, v)
+        // Fullscreen quad: (x, y, u, v). Android's GL surface is vertically
+        // inverted relative to the offscreen mpv FBO, so flip the texture V
+        // coordinate there to keep the video upright.
+        #[cfg(target_os = "android")]
+        #[rustfmt::skip]
+        let verts: [f32; 16] = [
+            -1.0, -1.0, 0.0, 1.0,
+             1.0, -1.0, 1.0, 1.0,
+            -1.0,  1.0, 0.0, 0.0,
+             1.0,  1.0, 1.0, 0.0,
+        ];
+        #[cfg(not(target_os = "android"))]
         #[rustfmt::skip]
         let verts: [f32; 16] = [
             -1.0, -1.0, 0.0, 0.0,
@@ -804,6 +919,10 @@ const OBS_HEIGHT: u64 = 9;
 const OBS_AID: u64 = 10;
 const OBS_SID: u64 = 11;
 const OBS_CACHE_DURATION: u64 = 12;
+const OBS_EST_FPS: u64 = 13;
+const OBS_CONTAINER_FPS: u64 = 14;
+const OBS_DECODER_DROPS: u64 = 15;
+const OBS_VO_DROPS: u64 = 16;
 const CONTROLS_IDLE_SECONDS: f64 = 5.0;
 const CONTROLS_FADE_SECONDS: f64 = 0.4;
 
@@ -821,6 +940,16 @@ pub struct EmbeddedPlayer {
     last_error_log: Option<String>,
     recent_error_logs: Vec<String>,
     _proxy: Option<FilteringProxy>,
+    rotation: Option<RotationPlan>,
+    reconnect_at: Option<Instant>,
+    stable_since: Option<Instant>,
+    attempt_generation: u64,
+    perf_est_fps: f64,
+    perf_container_fps: f64,
+    perf_decoder_drops: i64,
+    perf_vo_drops: i64,
+    perf_last_log: Option<Instant>,
+    perf_frames_seen: u64,
 }
 
 impl EmbeddedPlayer {
@@ -844,7 +973,12 @@ impl EmbeddedPlayer {
         // Core embedded rendering & smooth low-stutter IPTV tuning.
         set_opt("vo", "libmpv");
         #[cfg(target_os = "android")]
-        set_opt("hwdec", "mediacodec-copy,auto-copy");
+        {
+            set_opt("hwdec", "mediacodec-copy,auto-copy");
+            // The JVM MediaCodec path rejects software-only decoders (including
+            // the emulator's c2.goldfish/OMX.google codecs), while the NDK path
+            // can open them and also selects hardware decoders on real devices.
+        }
         #[cfg(not(target_os = "android"))]
         set_opt("hwdec", "auto-copy");
         set_opt("hwdec-codecs", "all");
@@ -865,10 +999,22 @@ impl EmbeddedPlayer {
         set_opt("hls-bitrate", "max");
         set_opt("video-sync", "audio");
         set_opt("video-timing-offset", "0");
+        #[cfg(target_os = "android")]
+        {
+            // Weak TV boxes/emulators struggle with high-quality 4K downscaling.
+            set_opt("scale", "bilinear");
+            set_opt("cscale", "bilinear");
+            set_opt("correct-downscaling", "no");
+            set_opt("framedrop", "vo");
+        }
         set_opt("deinterlace", "auto");
         set_opt("background-color", "#000000");
 
-        let log_level = if cfg!(debug_assertions) { "v" } else { "warn" };
+        let log_level = if cfg!(debug_assertions) || cfg!(target_os = "android") {
+            "v"
+        } else {
+            "info"
+        };
         let _ = unsafe { (lib.request_log_messages)(handle, cstr(log_level).as_ptr()) };
         let rc = unsafe { (lib.initialize)(handle) };
         if rc < 0 {
@@ -910,6 +1056,10 @@ impl EmbeddedPlayer {
             "demuxer-cache-duration",
             MPV_FORMAT_DOUBLE,
         );
+        observe(OBS_EST_FPS, "estimated-vf-fps", MPV_FORMAT_DOUBLE);
+        observe(OBS_CONTAINER_FPS, "container-fps", MPV_FORMAT_DOUBLE);
+        observe(OBS_DECODER_DROPS, "decoder-frame-drop-count", MPV_FORMAT_INT64);
+        observe(OBS_VO_DROPS, "frame-drop-count", MPV_FORMAT_INT64);
 
         let shared = Arc::new(SharedRender {
             lib: Arc::clone(&lib),
@@ -939,10 +1089,32 @@ impl EmbeddedPlayer {
             last_error_log: None,
             recent_error_logs: Vec::new(),
             _proxy: None,
+            rotation: None,
+            reconnect_at: None,
+            stable_since: None,
+            attempt_generation: 0,
+            perf_est_fps: 0.0,
+            perf_container_fps: 0.0,
+            perf_decoder_drops: 0,
+            perf_vo_drops: 0,
+            perf_last_log: None,
+            perf_frames_seen: 0,
         })
     }
 
     pub fn load(&mut self, req: LoadRequest) {
+        self.last_load = Some(req.clone());
+        self.rotation = req.is_live.then(|| RotationPlan::new(&req.url));
+        self.reconnect_at = None;
+        self.stable_since = None;
+        let mut candidate = req;
+        if let Some(plan) = self.rotation.as_ref() {
+            candidate.url = plan.current().to_string();
+        }
+        self.begin_attempt(candidate);
+    }
+
+    fn begin_attempt(&mut self, req: LoadRequest) {
         self.state.title = req.title.clone();
         self.state.url = req.url.clone();
         self.state.is_live = req.is_live;
@@ -955,11 +1127,11 @@ impl EmbeddedPlayer {
         self.state.loading = true;
         self.state.buffering = true;
         self.state.error = None;
+        self.state.status_detail = None;
         self.state.audio_tracks.clear();
         self.state.sub_tracks.clear();
         self.last_error_log = None;
         self.recent_error_logs.clear();
-        self.last_load = Some(req.clone());
 
         if self.shared.render_ready.load(Ordering::Acquire) {
             self.issue_load(&req);
@@ -970,7 +1142,44 @@ impl EmbeddedPlayer {
         }
     }
 
+    pub fn attempt_generation(&self) -> u64 {
+        self.attempt_generation
+    }
+
+    fn schedule_live_reconnect(&mut self, now: Instant) -> bool {
+        let Some(plan) = self.rotation.as_mut() else {
+            return false;
+        };
+        if let Some(since) = self.stable_since.take() {
+            if since.elapsed() >= STABLE_PLAYBACK {
+                plan.reset_failures();
+            }
+        }
+        let action = plan.record_failure();
+        let delay = action.delay;
+        let label = format_label(plan.current()).to_ascii_uppercase();
+        self.reconnect_at = Some(now + delay);
+        self.state.error = None;
+        self.state.eof = false;
+        self.state.loaded = false;
+        self.state.loading = true;
+        self.state.buffering = true;
+        self.state.status_detail = Some(if action.switched {
+            format!("Switching live format to {label} after 5 failed retries…")
+        } else {
+            format!(
+                "Reconnecting {}/{} ({label}) in {}s…",
+                action.attempt,
+                RECONNECT_ATTEMPTS,
+                delay.as_secs().max(1)
+            )
+        });
+        true
+    }
+
     fn issue_load(&mut self, req: &LoadRequest) {
+        self.attempt_generation = self.attempt_generation.wrapping_add(1);
+        self.reconnect_at = None;
         self._proxy = None;
         self.last_error_log = None;
         self.recent_error_logs.clear();
@@ -1006,7 +1215,15 @@ impl EmbeddedPlayer {
             return;
         }
         self._proxy = proxy;
-        self.set_prop_string("user-agent", req.user_agent.trim());
+        let user_agent = req.user_agent.trim();
+        self.set_prop_string(
+            "user-agent",
+            if user_agent.is_empty() {
+                DEFAULT_USER_AGENT
+            } else {
+                user_agent
+            },
+        );
         self.set_prop_string("referrer", req.referer.trim());
         self.set_mute(req.muted);
         self.set_paused(false);
@@ -1089,6 +1306,10 @@ impl EmbeddedPlayer {
 
     pub fn stop_playback(&mut self) {
         self.pending_load = None;
+        self.rotation = None;
+        self.reconnect_at = None;
+        self.stable_since = None;
+        self.state.status_detail = None;
         self.state.loading = false;
         self.state.buffering = false;
         self.state.loaded = false;
@@ -1216,6 +1437,33 @@ impl EmbeddedPlayer {
 
     /// Drains queued libmpv events without blocking and dispatches any deferred load.
     pub fn pump_events(&mut self) {
+        let now = Instant::now();
+        if let Some(at) = self.reconnect_at {
+            if now >= at {
+                let next = self.rotation.as_ref().and_then(|plan| {
+                    let mut req = self.last_load.as_ref()?.clone();
+                    let label = format_label(plan.current()).to_ascii_uppercase();
+                    req.url = plan.current().to_string();
+                    Some((req, label))
+                });
+                if let Some((req, label)) = next {
+                    self.begin_attempt(req);
+                    self.state.status_detail = Some(format!("Reconnecting live stream ({label})…"));
+                } else {
+                    self.reconnect_at = None;
+                }
+            }
+        }
+        if self.state.loaded {
+            if let Some(since) = self.stable_since {
+                if since.elapsed() >= STABLE_PLAYBACK {
+                    if let Some(plan) = self.rotation.as_mut() {
+                        plan.reset_failures();
+                    }
+                    self.stable_since = None;
+                }
+            }
+        }
         if let Ok(mut err) = self.shared.render_error.lock() {
             if let Some(msg) = err.take() {
                 self.state.error = Some(msg);
@@ -1245,8 +1493,22 @@ impl EmbeddedPlayer {
                         let level = c_string(msg.level);
                         let text = c_string(msg.text);
                         if !text.is_empty() {
-                            #[cfg(debug_assertions)]
-                            eprintln!("mpv {level}: {}", crate::mobile_window::safe_detail(&text));
+                            let important = matches!(
+                                level.as_str(),
+                                "info" | "warn" | "error" | "fatal"
+                            ) || [
+                                "hwdec", "mediacodec", "MediaCodec", "decoder", "Decoder",
+                                "JNI", "jni", "surface", "Surface", "native_window", "AVHW",
+                                "Failed", "failed", "error", "Error",
+                            ]
+                            .iter()
+                            .any(|needle| text.contains(needle));
+                            if important {
+                                eprintln!(
+                                    "RP_MPV [{level}] {}",
+                                    crate::mobile_window::safe_detail(&text)
+                                );
+                            }
                             if matches!(level.as_str(), "error" | "fatal" | "warn") {
                                 let entry = format!("{text} ({level})");
                                 if self.recent_error_logs.last() != Some(&entry) {
@@ -1271,6 +1533,8 @@ impl EmbeddedPlayer {
                     self.state.loading = false;
                     self.state.buffering = false;
                     self.state.error = None;
+                    self.state.status_detail = None;
+                    self.stable_since = Some(Instant::now());
                     self.tracks_dirty = true;
                     if let Some(hw) = self.get_prop_string("hwdec-current") {
                         self.state.hwdec_current = hw;
@@ -1291,8 +1555,15 @@ impl EmbeddedPlayer {
                         let ef = unsafe { &*(ev.data.cast::<mpv_event_end_file>()) };
                         match ef.reason {
                             MPV_END_FILE_REASON_EOF => {
-                                self.state.eof = true;
-                                self.state.loaded = false;
+                                if self.state.is_live
+                                    && self.rotation.is_some()
+                                    && self.reconnect_at.is_none()
+                                {
+                                    self.schedule_live_reconnect(Instant::now());
+                                } else {
+                                    self.state.eof = true;
+                                    self.state.loaded = false;
+                                }
                             }
                             MPV_END_FILE_REASON_ERROR => {
                                 let mut message =
@@ -1314,8 +1585,15 @@ impl EmbeddedPlayer {
                                     message.push_str(" — ");
                                     message.push_str(&detail);
                                 }
-                                self.state.error = Some(message);
-                                self.state.loaded = false;
+                                if self.state.is_live
+                                    && self.rotation.is_some()
+                                    && self.reconnect_at.is_none()
+                                {
+                                    self.schedule_live_reconnect(Instant::now());
+                                } else {
+                                    self.state.error = Some(message);
+                                    self.state.loaded = false;
+                                }
                             }
                             MPV_END_FILE_REASON_STOP => {}
                             _ => {}
@@ -1335,6 +1613,32 @@ impl EmbeddedPlayer {
         if self.tracks_dirty {
             self.tracks_dirty = false;
             self.refresh_tracks();
+        }
+        if self
+            .perf_last_log
+            .map_or(true, |last| last.elapsed() >= Duration::from_secs(2))
+        {
+            self.perf_last_log = Some(Instant::now());
+            if self.state.loaded || self.state.loading || self.state.buffering {
+                let hwdec_current = self
+                    .get_prop_string("hwdec-current")
+                    .unwrap_or_else(|| self.state.hwdec_current.clone());
+                let video_codec = self.get_prop_string("video-codec").unwrap_or_default();
+                eprintln!(
+                    "RP_PERF est_fps={:.2} container_fps={:.2} hwdec={} codec={} size={}x{} dec_drops={} vo_drops={} loaded={} loading={} buffering={}",
+                    self.perf_est_fps,
+                    self.perf_container_fps,
+                    hwdec_current,
+                    video_codec,
+                    self.state.video_w,
+                    self.state.video_h,
+                    self.perf_decoder_drops,
+                    self.perf_vo_drops,
+                    self.state.loaded,
+                    self.state.loading,
+                    self.state.buffering,
+                );
+            }
         }
     }
 
@@ -1382,6 +1686,18 @@ impl EmbeddedPlayer {
                 }
                 OBS_CACHE_DURATION if prop.format == MPV_FORMAT_DOUBLE => {
                     self.state.cache_duration = *(prop.data.cast::<f64>());
+                }
+                OBS_EST_FPS if prop.format == MPV_FORMAT_DOUBLE => {
+                    self.perf_est_fps = *(prop.data.cast::<f64>());
+                }
+                OBS_CONTAINER_FPS if prop.format == MPV_FORMAT_DOUBLE => {
+                    self.perf_container_fps = *(prop.data.cast::<f64>());
+                }
+                OBS_DECODER_DROPS if prop.format == MPV_FORMAT_INT64 => {
+                    self.perf_decoder_drops = *(prop.data.cast::<i64>());
+                }
+                OBS_VO_DROPS if prop.format == MPV_FORMAT_INT64 => {
+                    self.perf_vo_drops = *(prop.data.cast::<i64>());
                 }
                 _ => {}
             }
@@ -1505,7 +1821,7 @@ impl EmbeddedPlayer {
                 ui.painter().text(
                     center + Vec2::new(0.0, 34.0),
                     Align2::CENTER_CENTER,
-                    "Connecting…",
+                    self.state.status_detail.as_deref().unwrap_or("Connecting…"),
                     FontId::proportional(13.0),
                     Color32::from_rgb(220, 220, 220),
                 );
@@ -1950,5 +2266,42 @@ mod tests {
         assert!(st.audio_tracks.is_empty());
         assert!(st.sub_tracks.is_empty());
         assert_eq!(st.volume, 100.0);
+    }
+
+    #[test]
+    fn live_formats_rotate_after_five_failures() {
+        assert_eq!(
+            format_candidates("http://provider/live/u/p/123.m3u8?token=x"),
+            vec![
+                "http://provider/live/u/p/123.m3u8?token=x",
+                "http://provider/live/u/p/123.ts?token=x",
+                "http://provider/live/u/p/123.flv?token=x",
+            ]
+        );
+        let mut plan = RotationPlan::new("http://provider/live/u/p/123.m3u8?token=x");
+        for attempt in 1..RECONNECT_ATTEMPTS {
+            let action = plan.record_failure();
+            assert_eq!(action.attempt, attempt);
+            assert!(!action.switched);
+            assert_eq!(plan.current(), "http://provider/live/u/p/123.m3u8?token=x");
+        }
+        let action = plan.record_failure();
+        assert_eq!(action.attempt, RECONNECT_ATTEMPTS);
+        assert!(action.switched);
+        assert_eq!(plan.current(), "http://provider/live/u/p/123.ts?token=x");
+    }
+
+    #[test]
+    fn reconnect_backoff_is_bounded() {
+        assert_eq!(
+            (1..=5).map(reconnect_backoff).collect::<Vec<_>>(),
+            vec![
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                Duration::from_secs(4),
+                Duration::from_secs(8),
+                Duration::from_secs(8),
+            ]
+        );
     }
 }

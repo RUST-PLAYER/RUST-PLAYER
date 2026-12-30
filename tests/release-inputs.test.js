@@ -148,23 +148,26 @@ test('release checksums are generated safely for filenames containing spaces', (
   assert.doesNotMatch(workflow, /find \. -type f \| sort \| xargs sha256sum/);
 });
 
-test('Android release builds separate arm64-v8a, armeabi-v7a, x86, and x86_64 APKs', () => {
+test('Android release builds one universal APK containing every ABI', () => {
   const packageScript = fs.readFileSync(
     path.join(root, 'scripts/package-android-native-player.sh'),
     'utf8'
   );
   assert.match(
     workflow,
-    /npm run tauri -- android build --apk --split-per-abi --target aarch64 armv7 i686 x86_64/
+    /npm run tauri -- android build --apk --target aarch64 armv7 i686 x86_64/
   );
+  assert.doesNotMatch(workflow, /android build --apk[^\n]*--split-per-abi/);
   assert.match(workflow, /targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android/);
+  assert.match(workflow, /rm -rf src-tauri\/gen\/android\/app\/build\/outputs\/apk/);
   for (const arch of ['arm64', 'armv7l', 'x86', 'x86_64']) {
     assert.match(packageScript, new RegExp(`for arch in [^\\n]*\\b${arch}\\b`));
   }
   for (const abi of ['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64']) {
     assert.match(packageScript, new RegExp(`copy_runtime \\S+ ${abi}`));
-    assert.ok(workflow.includes(`rust-player-android-${abi}.apk`), `missing release APK mapping for ${abi}`);
+    assert.ok(workflow.includes(`lib/$abi/`), `universal APK verification missing ${abi}`);
   }
+  assert.ok(workflow.includes('rust-player-android-universal.apk'));
 });
 
 test('Windows releases build 32-bit and 64-bit installers with pinned FFmpeg', () => {
@@ -184,9 +187,35 @@ test('Windows releases build 32-bit and 64-bit installers with pinned FFmpeg', (
   assert.match(workflow, /BINDGEN_EXTRA_CLANG_ARGS: --target=i686-pc-windows-msvc/);
   assert.match(workflow, /dist\\rust-player-windows-x64-setup\.exe/);
   assert.match(workflow, /dist\\rust-player-windows-x86-setup\.exe/);
-  assert.match(workflow, /name: rust-player-windows-x64/);
-  assert.match(workflow, /name: rust-player-windows-x86/);
-  assert.match(workflow, /needs: \[windows, windows32, macos, linux, android\]/);
+  assert.match(workflow, /name: windows-x64-installer/);
+  assert.match(workflow, /name: windows-x86-installer/);
+  assert.match(workflow, /^  windows-universal:/m);
+  assert.match(workflow, /needs: \[windows, windows32\]/);
+  assert.match(workflow, /choco install nsis/);
+  assert.match(workflow, /^          name: rust-player-windows$/m);
+  const universalNsis = fs.readFileSync(
+    path.join(root, 'scripts/package-windows-universal.nsi'),
+    'utf8'
+  );
+  assert.match(universalNsis, /PROCESSOR_ARCHITEW6432/);
+  assert.match(universalNsis, /rust-player-windows-x64-setup\.exe/);
+  assert.match(universalNsis, /rust-player-windows-x86-setup\.exe/);
+  assert.match(universalNsis, /rust-player-windows-universal-setup\.exe/);
+  assert.match(workflow, /needs: \[windows-universal, macos, linux-universal, android\]/);
+  for (const intermediate of [
+    'windows-x64-installer',
+    'windows-x86-installer',
+    'macos-engine-arm64',
+    'macos-engine-x86_64',
+    'linux-packages-x86_64',
+    'linux-packages-aarch64',
+    'ffmpeg-win32-static'
+  ]) {
+    assert.ok(
+      workflow.includes(`release-files/${intermediate}`),
+      `publish job must exclude intermediate artifact ${intermediate}`
+    );
+  }
 
   const windows32Script = fs.readFileSync(
     path.join(root, 'scripts/build-ffmpeg-windows32.sh'),
@@ -201,14 +230,38 @@ test('Windows releases build 32-bit and 64-bit installers with pinned FFmpeg', (
   assert.match(engineCargo, /ffmpeg-static = \["ffmpeg", "ffmpeg-sys-next\/static"\]/);
 });
 
-test('macOS releases build Apple Silicon and Intel DMG and PKG files', () => {
+test('macOS releases build one universal DMG and PKG for Apple Silicon and Intel', () => {
+  assert.match(workflow, /^  macos-engine:/m);
   assert.match(workflow, /runner: macos-26-intel\s+arch: x86_64/);
   assert.match(workflow, /runner: macos-26\s+arch: arm64/);
-  assert.match(workflow, /--bundles app,dmg/);
+  assert.match(workflow, /targets: aarch64-apple-darwin,x86_64-apple-darwin/);
+  assert.match(workflow, /lipo -create -output src-tauri\/resources\/player\/rustplay/);
+  assert.match(workflow, /--target universal-apple-darwin --bundles app,dmg/);
+  assert.match(workflow, /lipo -archs/);
   assert.match(workflow, /pkgbuild --component/);
-  assert.match(workflow, /rust-player-macos-\$\{\{ matrix\.arch \}\}\.dmg/);
-  assert.match(workflow, /rust-player-macos-\$\{\{ matrix\.arch \}\}\.pkg/);
-  assert.match(workflow, /name: rust-player-macos-\$\{\{ matrix\.arch \}\}/);
+  assert.match(workflow, /rust-player-macos-universal\.dmg/);
+  assert.match(workflow, /rust-player-macos-universal\.pkg/);
+  assert.match(workflow, /^          name: rust-player-macos$/m);
+  assert.match(workflow, /needs: macos-engine/);
+  assert.doesNotMatch(workflow, /rust-player-macos-\$\{\{ matrix\.arch \}\}/);
+});
+
+test('Linux releases build one architecture-detecting universal installer', () => {
+  const installer = fs.readFileSync(
+    path.join(root, 'scripts/linux-universal-installer.sh'),
+    'utf8'
+  );
+  assert.match(workflow, /runner: ubuntu-latest\s+arch: x86_64/);
+  assert.match(workflow, /runner: ubuntu-24\.04-arm\s+arch: aarch64/);
+  assert.match(installer, /uname -m/);
+  assert.match(installer, /x86_64\|amd64/);
+  assert.match(installer, /aarch64\|arm64/);
+  assert.match(installer, /__PAYLOAD_LINE__/);
+  assert.match(workflow, /^  linux-universal:/m);
+  assert.match(workflow, /needs: linux/);
+  assert.match(workflow, /rust-player-linux-universal\.run/);
+  assert.match(workflow, /^          name: rust-player-linux$/m);
+  assert.match(workflow, /^          name: linux-packages-\$\{\{ matrix\.arch \}\}$/m);
 });
 
 test('Android setup installs the Rust Player launcher icons before build', () => {

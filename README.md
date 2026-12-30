@@ -59,10 +59,10 @@ Pre-built binaries, source archives, and `SHA256SUMS.txt` checksums are attached
 | Platform | Download | Notes |
 | --- | --- | --- |
 | **Firestick / Fire TV** | Downloader code: **`6711683`** | Sideload APK with embedded OpenGL / libmpv support. |
-| **Android & Android TV** | Separate `.apk` files (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) | Native Rust/libmpv runtime is bundled for every Android ABI. |
-| **Windows** | NSIS installer (64-bit x64 and 32-bit x86) | Tauri app with the HTML interface and bundled Rust/FFmpeg playback runtime. |
-| **macOS** | `.dmg` and `.pkg` (Apple Silicon arm64 and Intel x86_64) | Bundled mpv opens in its native video window. |
-| **Linux** | `.AppImage` / `.deb` | Bundled mpv opens in its native video window. |
+| **Android & Android TV** | One universal `.apk` (contains `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) | Android automatically installs the native Rust/libmpv runtime matching the device ABI. |
+| **Windows** | One universal NSIS installer (auto-detects x64 vs x86) | Installs the matching native Tauri app and bundled Rust/FFmpeg playback runtime. |
+| **macOS** | Universal `.dmg` and `.pkg` (Apple Silicon arm64 + Intel x86_64) | One universal app and playback engine; macOS loads the matching architecture slice. |
+| **Linux** | Universal `.run` installer (auto-detects x86_64 vs aarch64) | Runs the matching embedded AppImage for the host architecture. |
 
 Verify downloads against `SHA256SUMS.txt` from the same release.
 
@@ -127,7 +127,7 @@ npm test
 npm run tauri:dev
 ```
 
-The GitHub Actions workflow builds 32-bit and 64-bit Windows installers, Apple Silicon and Intel macOS DMG/PKG packages, Linux packages, and Android APKs for `arm64-v8a`, `armeabi-v7a`, `x86`, and `x86_64`. It bundles mpv/FFmpeg with desktop packages and native Rust/libmpv libraries with each Android APK ABI. Push to `RUST-PLAYER` to build artifacts, run the release workflow manually, or push a `rust-v*` tag to publish a GitHub release.
+The GitHub Actions workflow builds universal packages that select the matching architecture automatically: one Android APK containing `arm64-v8a`, `armeabi-v7a`, `x86`, and `x86_64`; one Windows installer that detects x64 vs x86; one macOS universal DMG/PKG with arm64 and x86_64 slices for both the app and playback engine; and one Linux `.run` installer containing x86_64 and aarch64 AppImages. It bundles native Rust/FFmpeg playback on desktop and native Rust/libmpv libraries for every Android ABI. Push to `RUST-PLAYER` to build artifacts, run the release workflow manually, or push a `rust-v*` tag to publish a GitHub release.
 
 ---
 

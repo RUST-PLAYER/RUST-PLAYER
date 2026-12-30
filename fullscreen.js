@@ -115,8 +115,14 @@
     }, 5000);
   }
 
+  function setNativeFullscreen(on) {
+    const inv = globalThis.__TAURI__?.core?.invoke;
+    if (inv) inv('set_native_player_fullscreen', { slot: 'main', fullscreen: Boolean(on) }).catch(() => {});
+  }
+
   function enterExpanded() {
     if (isExpanded()) return;
+    setNativeFullscreen(true);
     button.hidden = false;
     side.classList.add('pulse-expanded', 'controls-visible');
     button.textContent = 'Exit full screen';
@@ -130,13 +136,15 @@
 
   function exitExpanded() {
     if (!isExpanded()) return false;
+    setNativeFullscreen(false);
     clearHideTimer();
     side.classList.remove('pulse-expanded', 'controls-visible');
     hideOverlay();
     button.textContent = 'Full screen';
     button.setAttribute('aria-pressed', 'false');
     if (!isTv) button.hidden = true;
-    button.focus({ preventScroll: true });
+    if (isTv && typeof window.PulseFocusChannelList === 'function') window.PulseFocusChannelList();
+    else button.focus({ preventScroll: true });
     return true;
   }
 

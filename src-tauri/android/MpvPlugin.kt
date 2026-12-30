@@ -21,6 +21,11 @@ import app.tauri.plugin.Plugin
 import java.util.UUID
 
 @InvokeArg
+class FullscreenArgs {
+    var fullscreen: Boolean = false
+}
+
+@InvokeArg
 class PlayArgs {
     lateinit var url: String
     var userAgent: String? = null
@@ -32,6 +37,7 @@ class PlayArgs {
     var allowLocal: Boolean = false
     var allowHttp: Boolean = false
     var embedded: Boolean = true
+    var fullscreen: Boolean = false
     var boundsX: Int = 0
     var boundsY: Int = 0
     var boundsWidth: Int = 0
@@ -45,21 +51,157 @@ class MpvPlugin(private val activity: Activity) : Plugin(activity) {
     private var activeSlot: String = "main"
     private var lastStatus: String = "closed"
     private var lastReplyAt: Long = 0L
+    private var closingSession: String? = null
+    private var pendingSession: String? = null
+    private var pendingIntent: Intent? = null
+    private var pendingStart: Runnable? = null
+    private var stopRetry: Runnable? = null
+    private var fullscreenRetry: Runnable? = null
+    private var fullscreenValue: Boolean? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun cancelStopRetries() {
+        stopRetry?.let { mainHandler.removeCallbacks(it) }
+        stopRetry = null
+    }
+
+    private fun cancelFullscreenRetries() {
+        fullscreenRetry?.let { mainHandler.removeCallbacks(it) }
+        fullscreenRetry = null
+    }
+
+    private fun startFullscreenRetries(value: Boolean) {
+        cancelFullscreenRetries()
+        fullscreenValue = value
+        var attempts = 10
+        val run = object : Runnable {
+            override fun run() {
+                if (fullscreenValue != value || attempts-- <= 0) {
+                    if (fullscreenValue == value) fullscreenValue = null
+                    fullscreenRetry = null
+                    return
+                }
+                activity.sendBroadcast(
+                    Intent(MpvNativeActivity.ACTION_FULLSCREEN)
+                        .setPackage(activity.packageName)
+                        .putExtra(MpvNativeActivity.EXTRA_FULLSCREEN, value)
+                )
+                mainHandler.postDelayed(this, 120)
+            }
+        }
+        fullscreenRetry = run
+        run.run()
+    }
+
+    private fun startStopRetries() {
+        cancelStopRetries()
+        var attempts = 12
+        val run = object : Runnable {
+            override fun run() {
+                if (attempts-- <= 0) {
+                    stopRetry = null
+                    return
+                }
+                activity.sendBroadcast(
+                    Intent(MpvNativeActivity.ACTION_STOP).setPackage(activity.packageName)
+                )
+                mainHandler.postDelayed(this, 120)
+            }
+        }
+        stopRetry = run
+        run.run()
+    }
+
+    private fun cancelPendingStart() {
+        pendingStart?.let { mainHandler.removeCallbacks(it) }
+        pendingStart = null
+        pendingSession = null
+        pendingIntent = null
+        cancelStopRetries()
+    }
+
+    private fun endActiveSession(
+        session: String,
+        status: String,
+        detail: String,
+        requestStop: Boolean = false
+    ): Boolean {
+        if (activeSession != session) return false
+        val slot = activeSlot
+        activeSession = null
+        playerActive = false
+        lastStatus = status
+        nativeStatus(session, slot, status, detail)
+        if (requestStop) {
+            activity.sendBroadcast(
+                Intent(MpvNativeActivity.ACTION_STOP).setPackage(activity.packageName)
+            )
+        }
+        return true
+    }
+
+    private fun launchPending() {
+        val session = pendingSession ?: return
+        val intent = pendingIntent ?: return
+        pendingStart?.let { mainHandler.removeCallbacks(it) }
+        pendingStart = null
+        pendingSession = null
+        pendingIntent = null
+        cancelStopRetries()
+        if (activeSession != session) return
+        try {
+            activity.startActivity(intent)
+        } catch (error: Exception) {
+            endActiveSession(
+                session,
+                "error",
+                "Could not start native Android player: ${error.message ?: "unknown error"}"
+            )
+        }
+    }
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == MpvNativeActivity.ACTION_FULLSCREEN_STATE) {
+                if (activeSession == null) return
+                val fullscreen = intent.getBooleanExtra(MpvNativeActivity.EXTRA_FULLSCREEN, false)
+                cancelFullscreenRetries()
+                fullscreenValue = null
+                nativeFullscreen(fullscreen)
+                return
+            }
             if (intent.action != MpvNativeActivity.ACTION_STATUS) return
             val session = intent.getStringExtra(MpvNativeActivity.EXTRA_SESSION) ?: return
-            if (session != activeSession) return
-            lastReplyAt = SystemClock.elapsedRealtime()
             val status = intent.getStringExtra(MpvNativeActivity.EXTRA_STATUS) ?: return
             val detail = intent.getStringExtra(MpvNativeActivity.EXTRA_DETAIL).orEmpty()
-            val slot = activeSlot
-            lastStatus = status
-            if (status == "closed") {
-                activeSession = null
+            if (session == closingSession && status == "closed") {
+                // The previous player process has fully shut down; only now is it
+                // safe to start a new native activity in the :player process.
+                closingSession = null
+                cancelStopRetries()
+                lastReplyAt = SystemClock.elapsedRealtime()
+                nativeStatus(session, activeSlot, status, detail)
+                // Let the old :player process finish exiting so the replacement
+                // launches in a fresh process rather than racing the killProcess.
+                mainHandler.postDelayed({ launchPending() }, 250)
+                return
             }
-            nativeStatus(session, slot, status, detail)
+            if (session != activeSession) return
+            lastReplyAt = SystemClock.elapsedRealtime()
+            if (status == "closed") {
+                cancelStopRetries()
+                endActiveSession(session, status, detail)
+                return
+            }
+            if (status == "error") {
+                // A failed native player must not leave its transparent window
+                // covering the WebView and blocking taps. The error has already
+                // been forwarded to the app UI above.
+                endActiveSession(session, status, detail, requestStop = true)
+                return
+            }
+            lastStatus = status
+            nativeStatus(session, activeSlot, status, detail)
         }
     }
 
@@ -68,7 +210,10 @@ class MpvPlugin(private val activity: Activity) : Plugin(activity) {
             ContextCompat.registerReceiver(
                 activity,
                 statusReceiver,
-                IntentFilter(MpvNativeActivity.ACTION_STATUS),
+                IntentFilter().apply {
+                    addAction(MpvNativeActivity.ACTION_STATUS)
+                    addAction(MpvNativeActivity.ACTION_FULLSCREEN_STATE)
+                },
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
             receiverRegistered = true
@@ -84,17 +229,17 @@ class MpvPlugin(private val activity: Activity) : Plugin(activity) {
                 .setPackage(activity.packageName)
                 .putExtra(MpvNativeActivity.EXTRA_SESSION, session)
         )
-        Handler(Looper.getMainLooper()).postDelayed({
+        mainHandler.postDelayed({
             if (activeSession == session && lastStatus != "closed" && lastReplyAt < pingAt) {
-                val slot = activeSlot
-                activeSession = null
-                lastStatus = "closed"
-                nativeStatus(session, slot, "closed", "Native player closed")
+                endActiveSession(session, "closed", "Native player closed")
             }
         }, 600)
     }
 
     override fun onDestroy(activity: AppCompatActivity) {
+        cancelPendingStart()
+        cancelFullscreenRetries()
+        closingSession = null
         if (receiverRegistered) {
             try {
                 activity.unregisterReceiver(statusReceiver)
@@ -103,6 +248,8 @@ class MpvPlugin(private val activity: Activity) : Plugin(activity) {
             receiverRegistered = false
         }
         activeSession = null
+        playerActive = false
+        lastStatus = "closed"
     }
 
     @Command
@@ -114,8 +261,11 @@ class MpvPlugin(private val activity: Activity) : Plugin(activity) {
         }
         val session = UUID.randomUUID().toString()
         val slot = args.slot?.takeIf { it.isNotBlank() } ?: "main"
+        val previous = if (pendingSession != null) closingSession else activeSession
+        cancelPendingStart()
         activeSession = session
         activeSlot = slot
+        playerActive = true
         lastStatus = "starting"
         lastReplyAt = SystemClock.elapsedRealtime()
         val intent = Intent(activity, MpvNativeActivity::class.java).apply {
@@ -130,30 +280,62 @@ class MpvPlugin(private val activity: Activity) : Plugin(activity) {
             putExtra(MpvNativeActivity.EXTRA_SESSION, session)
             putExtra(MpvNativeActivity.EXTRA_SLOT, slot)
             putExtra(MpvNativeActivity.EXTRA_EMBEDDED, args.embedded)
+            putExtra(MpvNativeActivity.EXTRA_FULLSCREEN, args.fullscreen)
             putExtra(MpvNativeActivity.EXTRA_BOUNDS_X, args.boundsX)
             putExtra(MpvNativeActivity.EXTRA_BOUNDS_Y, args.boundsY)
             putExtra(MpvNativeActivity.EXTRA_BOUNDS_WIDTH, args.boundsWidth)
             putExtra(MpvNativeActivity.EXTRA_BOUNDS_HEIGHT, args.boundsHeight)
         }
-        try {
-            activity.startActivity(intent)
-        } catch (error: Exception) {
-            activeSession = null
-            lastStatus = "error"
-            invoke.reject("Could not start native Android player: ${error.message ?: "unknown error"}")
-            return
-        }
         invoke.resolve(JSObject().put("session", session))
+        if (previous != null) {
+            // Stop the old :player activity and wait for its closed status before
+            // launching the replacement, otherwise two NativeActivities can share
+            // one process and the new one never gets a window (ANR).
+            closingSession = previous
+            pendingSession = session
+            pendingIntent = intent
+            val fallback = Runnable {
+                if (pendingSession == session) {
+                    closingSession = null
+                    launchPending()
+                }
+            }
+            pendingStart = fallback
+            mainHandler.postDelayed(fallback, 900)
+            startStopRetries()
+        } else {
+            pendingSession = session
+            pendingIntent = intent
+            launchPending()
+        }
+    }
+
+    @Command
+    fun setFullscreen(invoke: Invoke) {
+        val args = invoke.parseArgs(FullscreenArgs::class.java)
+        startFullscreenRetries(args.fullscreen)
+        invoke.resolve(JSObject())
     }
 
     @Command
     fun stopPlayer(invoke: Invoke) {
-        activity.sendBroadcast(
-            Intent(MpvNativeActivity.ACTION_STOP).setPackage(activity.packageName)
-        )
+        cancelPendingStart()
+        cancelFullscreenRetries()
+        fullscreenValue = null
+        closingSession = null
+        if (activeSession == null) playerActive = false
+        startStopRetries()
         invoke.resolve(JSObject())
     }
 
     @Keep
     private external fun nativeStatus(session: String, slot: String, status: String, detail: String)
+
+    @Keep
+    private external fun nativeFullscreen(fullscreen: Boolean)
+
+    companion object {
+        @Volatile
+        var playerActive: Boolean = false
+    }
 }

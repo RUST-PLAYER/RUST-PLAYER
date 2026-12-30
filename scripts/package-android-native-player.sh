@@ -16,6 +16,7 @@ mpv_prefix_ready() {
       [[ -f "$prefix/$arch/lib/lib$lib.so" ]] || return 1
     done
   done
+  [[ -f "$prefix/x86/.ffmpeg-x86asm" ]] || return 1
 }
 
 if mpv_prefix_ready; then
@@ -25,6 +26,17 @@ else
   git init -q "$work/mpv-android"
   git -C "$work/mpv-android" fetch -q --depth 1 https://github.com/mpv-android/mpv-android.git 1a43d487d24f9512c4051f73a1475856c67ad9ac
   git -C "$work/mpv-android" checkout -q FETCH_HEAD
+  # Upstream disables FFmpeg assembly for 32-bit x86; keep it enabled and
+  # tell nasm to emit PIC so shared FFmpeg libraries link and 4K software
+  # HEVC fallback remains usable on x86 devices/emulators.
+  ffmpeg_script="$work/mpv-android/buildscripts/scripts/ffmpeg.sh"
+  if [[ -f "$ffmpeg_script" ]]; then
+    sed -i 's|cpu="i686 --disable-asm"|cpu="i686"; export NASMENV="-DPIC=1"|' "$ffmpeg_script"
+  fi
+  if ! command -v nasm >/dev/null 2>&1; then
+    echo "nasm is required to build FFmpeg with x86 assembly optimizations" >&2
+    exit 1
+  fi
   cd "$work/mpv-android/buildscripts"
   if [[ -n "${ANDROID_HOME:-}" ]]; then
     mkdir -p sdk
@@ -56,6 +68,8 @@ else
   for arch in arm64 armv7l x86 x86_64; do
     ./buildall.sh --arch "$arch" mpv
   done
+  mkdir -p "$work_prefix/x86"
+  : > "$work_prefix/x86/.ffmpeg-x86asm"
   cd "$root"
   if [[ "$prefix" != "$work_prefix" ]]; then
     rm -rf "$prefix"
@@ -74,20 +88,32 @@ copy_runtime() {
   mkdir -p "$jni/$abi"
   # libmpv depends on the shared FFmpeg libraries built next to it.
   install -m 0755 "$(dirname "$source")"/*.so "$jni/$abi/"
+  local ndk_abi
+  case "$abi" in
+    arm64-v8a) ndk_abi=aarch64-linux-android ;;
+    armeabi-v7a) ndk_abi=arm-linux-androideabi ;;
+    x86) ndk_abi=i686-linux-android ;;
+    x86_64) ndk_abi=x86_64-linux-android ;;
+    *) echo "Unsupported Android ABI: $abi" >&2; exit 1 ;;
+  esac
   local cxx=""
   if [[ -d "$work/mpv-android/buildscripts/sdk" ]]; then
-    cxx="$(find "$work/mpv-android/buildscripts/sdk" -name libc++_shared.so -path "*/$abi/*" -print -quit)"
+    cxx="$(find "$work/mpv-android/buildscripts/sdk" -path "*/sysroot/usr/lib/$ndk_abi/libc++_shared.so" -print -quit)"
   fi
   if [[ -z "$cxx" ]]; then
     local ndk_root="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-${NDK_HOME:-}}}"
     [[ -n "$ndk_root" ]] || { echo "Android NDK path is not set" >&2; exit 1; }
-    case "$abi" in
-      arm64-v8a) ndk_abi=aarch64-linux-android ;;
-      armeabi-v7a) ndk_abi=arm-linux-androideabi ;;
-      x86) ndk_abi=i686-linux-android ;;
-      x86_64) ndk_abi=x86_64-linux-android ;;
-    esac
-    cxx="$(find "$ndk_root" -path "*/$ndk_abi/libc++_shared.so" -print -quit)"
+    # mpv-android's pinned build scripts target NDK r30. Mixing an older
+    # NDK's libc++_shared.so leaves unresolved C++ symbols in libmpv.so.
+    local ndk_revision=""
+    if [[ -f "$ndk_root/source.properties" ]]; then
+      ndk_revision="$(sed -n 's/^Pkg\.Revision *= *//p' "$ndk_root/source.properties" | tr -d '\r' | head -n 1)"
+    fi
+    if [[ "$ndk_revision" != "30.0.16248370" ]]; then
+      echo "Android NDK 30.0.16248370 is required for mpv-android's libc++ ABI (found '${ndk_revision:-unknown}' at $ndk_root)" >&2
+      exit 1
+    fi
+    cxx="$(find "$ndk_root" -path "*/sysroot/usr/lib/$ndk_abi/libc++_shared.so" -print -quit)"
   fi
   [[ -n "$cxx" && -f "$cxx" ]] || { echo "Missing libc++_shared for $abi" >&2; exit 1; }
   install -m 0755 "$cxx" "$jni/$abi/libc++_shared.so"

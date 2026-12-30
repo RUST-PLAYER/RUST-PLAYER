@@ -1760,6 +1760,21 @@ pub extern "system" fn Java_com_pulse_rustplayer_MpvPlugin_nativeStatus(
 }
 
 #[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_pulse_rustplayer_MpvPlugin_nativeFullscreen(
+    _env: jni::JNIEnv<'_>,
+    _this: jni::objects::JObject<'_>,
+    fullscreen: jni::sys::jboolean,
+) {
+    if let Some(app) = ANDROID_APP_HANDLE.get() {
+        let _ = app.emit(
+            "native-player-fullscreen",
+            json!({ "slot": "main", "fullscreen": fullscreen != 0 }),
+        );
+    }
+}
+
+#[cfg(target_os = "android")]
 #[tauri::command]
 fn has_embedded_player() -> bool {
     true
@@ -1786,6 +1801,7 @@ fn open_native_player(
     muted: Option<bool>,
     allow_local: Option<bool>,
     allow_http: Option<bool>,
+    _fullscreen: Option<bool>,
 ) -> Result<NativePlayerLaunch, String> {
     let policy = validate_media_launch(&url, allow_local, allow_http)?;
 
@@ -1890,6 +1906,7 @@ fn open_native_player(
     is_live: Option<bool>,
     allow_local: Option<bool>,
     allow_http: Option<bool>,
+    fullscreen: Option<bool>,
 ) -> Result<NativePlayerLaunch, String> {
     let policy = validate_media_launch(&url, allow_local, allow_http)?;
     let slot_key = slot.unwrap_or_else(|| "main".into());
@@ -1912,6 +1929,7 @@ fn open_native_player(
         "muted": muted.unwrap_or(false),
         "isLive": is_live.unwrap_or(true),
         "embedded": embedded.unwrap_or(true),
+        "fullscreen": fullscreen.unwrap_or(false),
         "boundsX": bounds_x,
         "boundsY": bounds_y,
         "boundsWidth": bounds_width,
@@ -1948,9 +1966,26 @@ fn open_native_player(
     _muted: Option<bool>,
     _allow_local: Option<bool>,
     _allow_http: Option<bool>,
+    _fullscreen: Option<bool>,
 ) -> Result<NativePlayerLaunch, String> {
     Err("Native mpv playback is not configured for iOS.".into())
 }
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+fn set_native_player_fullscreen(
+    state: tauri::State<'_, AndroidMpvState>,
+    _slot: Option<String>,
+    fullscreen: bool,
+) {
+    let _ = state
+        .0
+        .run_mobile_plugin::<Value>("setFullscreen", json!({ "fullscreen": fullscreen }));
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+fn set_native_player_fullscreen(_slot: Option<String>, _fullscreen: bool) {}
 
 #[cfg(all(not(any(target_os = "android", target_os = "ios")), windows))]
 #[tauri::command]
@@ -2085,6 +2120,7 @@ pub fn run() {
             player_platform,
             open_native_player,
             set_native_player_bounds,
+            set_native_player_fullscreen,
             stop_native_player,
             set_native_player_muted,
             native_player_command,

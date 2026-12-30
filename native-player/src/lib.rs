@@ -97,12 +97,14 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     // Must happen before mpv starts. The library handle is intentionally kept.
     unsafe {
         type SetJavaVm = unsafe extern "C" fn(*mut std::ffi::c_void, *mut std::ffi::c_void) -> i32;
+        let mut set_vm_result = -999;
         if let Ok(avcodec) = libloading::Library::new("libavcodec.so") {
             if let Ok(set_vm) = avcodec.get::<SetJavaVm>(b"av_jni_set_java_vm\0") {
-                set_vm(app.vm_as_ptr().cast(), std::ptr::null_mut());
+                set_vm_result = set_vm(app.vm_as_ptr().cast(), std::ptr::null_mut());
             }
             std::mem::forget(avcodec);
         }
+        eprintln!("RP_JNI av_jni_set_java_vm result={set_vm_result}");
     }
 
     let Ok(vm) = (unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) }) else {
@@ -129,7 +131,11 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
                 let embedded = bool_extra(&mut env, &intent, "rust_player.embedded", true);
                 let bounds_width = int_extra(&mut env, &intent, "rust_player.bounds_width", 0);
                 let bounds_height = int_extra(&mut env, &intent, "rust_player.bounds_height", 0);
-                let initial_fullscreen = !embedded || bounds_width <= 0 || bounds_height <= 0;
+                let initial_fullscreen =
+                    bool_extra(&mut env, &intent, "rust_player.fullscreen", false)
+                        || !embedded
+                        || bounds_width <= 0
+                        || bounds_height <= 0;
                 let request = string_extra(&mut env, &intent, "rust_player.url").map(|url| {
                     player::LoadRequest {
                         url,

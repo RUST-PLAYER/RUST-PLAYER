@@ -17,6 +17,7 @@ pub struct MobileMpvWindow {
     last_status: String,
     last_detail: String,
     loading_since: Option<Instant>,
+    loading_attempt: u64,
 }
 
 impl MobileMpvWindow {
@@ -36,6 +37,7 @@ impl MobileMpvWindow {
             last_status: String::new(),
             last_detail: String::new(),
             loading_since: None,
+            loading_attempt: 0,
         }
     }
 
@@ -58,7 +60,13 @@ fn derive_status(state: &PlayerState) -> (&'static str, String) {
         return ("playing", String::new());
     }
     if state.loading || state.buffering {
-        return ("loading", "Connecting to stream".to_string());
+        return (
+            "loading",
+            state
+                .status_detail
+                .clone()
+                .unwrap_or_else(|| "Connecting to stream".to_string()),
+        );
     }
     if state.eof {
         return ("error", "Stream ended".to_string());
@@ -114,6 +122,10 @@ impl eframe::App for MobileMpvWindow {
         let mut repaint = false;
         if let Some(player) = self.player.as_mut() {
             player.pump_events();
+            if player.attempt_generation() != self.loading_attempt {
+                self.loading_attempt = player.attempt_generation();
+                self.loading_since = Some(Instant::now());
+            }
 
             if player.state.error.is_some() || player.state.loaded {
                 self.loading_since = None;

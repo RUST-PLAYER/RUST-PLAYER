@@ -258,7 +258,7 @@ fn candidate_paths() -> Vec<String> {
     #[cfg(target_os = "macos")]
     let names = ["libmpv.2.dylib", "libmpv.dylib", "libmpv.1.dylib"];
     #[cfg(target_os = "android")]
-    let names = ["libmpv.so", "libmpv.so.2", "libmpv.so.1"];
+    let names = ["libmpv.so"];
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     let names = ["libmpv.so.2", "libmpv.so.1", "libmpv.so"];
 
