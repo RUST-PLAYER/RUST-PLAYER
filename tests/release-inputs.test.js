@@ -8,12 +8,12 @@ const workflow = fs.readFileSync(path.join(root, '.github/workflows/tauri-releas
 const notices = fs.readFileSync(path.join(root, 'THIRD_PARTY_NOTICES.md'), 'utf8');
 const ffmpegBuildScript = fs.readFileSync(path.join(root, 'scripts/build-ffmpeg.sh'), 'utf8');
 
-function windowsEnvironment() {
+function jobEnvironment(jobName) {
   const lines = workflow.split(/\r?\n/);
-  const jobStart = lines.findIndex((line) => line === '  windows:');
-  assert.ok(jobStart >= 0, 'windows job not found');
+  const jobStart = lines.findIndex((line) => line === `  ${jobName}:`);
+  assert.ok(jobStart >= 0, `${jobName} job not found`);
   const envStart = lines.findIndex((line, index) => index > jobStart && line === '    env:');
-  assert.ok(envStart >= 0, 'windows job env block not found');
+  assert.ok(envStart >= 0, `${jobName} job env block not found`);
   const env = {};
   for (let index = envStart + 1; index < lines.length; index += 1) {
     const line = lines[index];
@@ -22,6 +22,14 @@ function windowsEnvironment() {
     if (match) env[match[1]] = match[2];
   }
   return env;
+}
+
+function windowsEnvironment() {
+  return jobEnvironment('windows');
+}
+
+function windows32EngineEnvironment() {
+  return jobEnvironment('windows32-engine');
 }
 
 test('Windows FFmpeg release inputs are immutable and checksummed', () => {
@@ -140,22 +148,67 @@ test('release checksums are generated safely for filenames containing spaces', (
   assert.doesNotMatch(workflow, /find \. -type f \| sort \| xargs sha256sum/);
 });
 
-test('Android release builds separate arm64-v8a, armeabi-v7a, and x86_64 APKs', () => {
+test('Android release builds separate arm64-v8a, armeabi-v7a, x86, and x86_64 APKs', () => {
   const packageScript = fs.readFileSync(
     path.join(root, 'scripts/package-android-native-player.sh'),
     'utf8'
   );
   assert.match(
     workflow,
-    /npm run tauri -- android build --apk --split-per-abi --target aarch64 armv7 x86_64/
+    /npm run tauri -- android build --apk --split-per-abi --target aarch64 armv7 i686 x86_64/
   );
-  for (const arch of ['arm64', 'armv7l', 'x86_64']) {
+  assert.match(workflow, /targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android/);
+  for (const arch of ['arm64', 'armv7l', 'x86', 'x86_64']) {
     assert.match(packageScript, new RegExp(`for arch in [^\\n]*\\b${arch}\\b`));
   }
-  for (const abi of ['arm64-v8a', 'armeabi-v7a', 'x86_64']) {
+  for (const abi of ['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64']) {
     assert.match(packageScript, new RegExp(`copy_runtime \\S+ ${abi}`));
     assert.ok(workflow.includes(`rust-player-android-${abi}.apk`), `missing release APK mapping for ${abi}`);
   }
+});
+
+test('Windows releases build 32-bit and 64-bit installers with pinned FFmpeg', () => {
+  const env32 = windows32EngineEnvironment();
+  const env64 = windowsEnvironment();
+  assert.equal(env32.FFMPEG_COMMIT, env64.FFMPEG_COMMIT);
+  assert.equal(env32.FFMPEG_SOURCE_URL, env64.FFMPEG_SOURCE_URL);
+  assert.equal(env32.FFMPEG_SOURCE_SHA256, env64.FFMPEG_SOURCE_SHA256);
+  assert.match(env32.FFMPEG_COMMIT, /^[0-9a-f]{40}$/);
+  assert.match(env32.FFMPEG_SOURCE_SHA256, /^[0-9A-Fa-f]{64}$/);
+
+  assert.match(workflow, /^  windows32-engine:/m);
+  assert.match(workflow, /^  windows32:/m);
+  assert.match(workflow, /targets: i686-pc-windows-msvc/);
+  assert.match(workflow, /--target i686-pc-windows-msvc --bundles nsis/);
+  assert.match(workflow, /--features ffmpeg-static/);
+  assert.match(workflow, /BINDGEN_EXTRA_CLANG_ARGS: --target=i686-pc-windows-msvc/);
+  assert.match(workflow, /dist\\rust-player-windows-x64-setup\.exe/);
+  assert.match(workflow, /dist\\rust-player-windows-x86-setup\.exe/);
+  assert.match(workflow, /name: rust-player-windows-x64/);
+  assert.match(workflow, /name: rust-player-windows-x86/);
+  assert.match(workflow, /needs: \[windows, windows32, macos, linux, android\]/);
+
+  const windows32Script = fs.readFileSync(
+    path.join(root, 'scripts/build-ffmpeg-windows32.sh'),
+    'utf8'
+  );
+  assert.match(windows32Script, /--toolchain=msvc/);
+  assert.match(windows32Script, /--arch=x86/);
+  assert.match(windows32Script, /--enable-static/);
+  assert.match(windows32Script, /--enable-schannel/);
+  assert.match(windows32Script, /Missing 32-bit avcodec\.lib/);
+  const engineCargo = fs.readFileSync(path.join(root, 'engine/Cargo.toml'), 'utf8');
+  assert.match(engineCargo, /ffmpeg-static = \["ffmpeg", "ffmpeg-sys-next\/static"\]/);
+});
+
+test('macOS releases build Apple Silicon and Intel DMG and PKG files', () => {
+  assert.match(workflow, /runner: macos-26-intel\s+arch: x86_64/);
+  assert.match(workflow, /runner: macos-26\s+arch: arm64/);
+  assert.match(workflow, /--bundles app,dmg/);
+  assert.match(workflow, /pkgbuild --component/);
+  assert.match(workflow, /rust-player-macos-\$\{\{ matrix\.arch \}\}\.dmg/);
+  assert.match(workflow, /rust-player-macos-\$\{\{ matrix\.arch \}\}\.pkg/);
+  assert.match(workflow, /name: rust-player-macos-\$\{\{ matrix\.arch \}\}/);
 });
 
 test('Android setup installs the Rust Player launcher icons before build', () => {

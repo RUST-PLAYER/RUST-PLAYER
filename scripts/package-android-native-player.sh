@@ -11,7 +11,7 @@ trap 'rm -rf "$work"' EXIT
 mpv_prefix_ready() {
   [[ -d "$prefix" ]] || return 1
   local arch lib
-  for arch in arm64 armv7l x86_64; do
+  for arch in arm64 armv7l x86 x86_64; do
     for lib in mpv avcodec avformat avutil avfilter swresample swscale; do
       [[ -f "$prefix/$arch/lib/lib$lib.so" ]] || return 1
     done
@@ -53,7 +53,7 @@ else
     sed -i 's|^opts=(|export CFLAGS="${CFLAGS:-} -fPIC"\nopts=(|' "$mbedtls_script"
   fi
 
-  for arch in arm64 armv7l x86_64; do
+  for arch in arm64 armv7l x86 x86_64; do
     ./buildall.sh --arch "$arch" mpv
   done
   cd "$root"
@@ -84,6 +84,7 @@ copy_runtime() {
     case "$abi" in
       arm64-v8a) ndk_abi=aarch64-linux-android ;;
       armeabi-v7a) ndk_abi=arm-linux-androideabi ;;
+      x86) ndk_abi=i686-linux-android ;;
       x86_64) ndk_abi=x86_64-linux-android ;;
     esac
     cxx="$(find "$ndk_root" -path "*/$ndk_abi/libc++_shared.so" -print -quit)"
@@ -94,6 +95,7 @@ copy_runtime() {
 
 copy_runtime arm64 arm64-v8a
 copy_runtime armv7l armeabi-v7a
+copy_runtime x86 x86
 copy_runtime x86_64 x86_64
 
 # cargo-ndk invokes `cargo metadata` in the current directory, ignoring
@@ -102,19 +104,19 @@ cd "$root/native-player"
 if ! command -v cargo-ndk >/dev/null 2>&1; then
   cargo install cargo-ndk --locked
 fi
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o "$jni" build --release
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86 -t x86_64 -o "$jni" build --release
 
-for abi in arm64-v8a armeabi-v7a x86_64; do
+for abi in arm64-v8a armeabi-v7a x86 x86_64; do
   [[ -f "$jni/$abi/librust_player_native.so" ]] || {
     echo "Missing Rust native player for $abi" >&2
     exit 1
   }
 done
 
-for abi in arm64-v8a armeabi-v7a x86_64; do
+for abi in arm64-v8a armeabi-v7a x86 x86_64; do
   for lib in mpv avcodec avformat avutil avfilter swresample swscale; do
     [[ -f "$jni/$abi/lib$lib.so" ]] || { echo "Missing lib$lib.so for $abi" >&2; exit 1; }
   done
 done
 
-echo "Bundled mpv and Rust playback libraries for three Android ABIs"
+echo "Bundled mpv and Rust playback libraries for four Android ABIs"

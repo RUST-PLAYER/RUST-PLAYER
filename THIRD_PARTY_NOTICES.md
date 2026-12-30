@@ -2,10 +2,10 @@
 
 Rust Player's own source code is licensed under the MIT License in `LICENSE`.
 
-## FFmpeg (Windows release build)
+## FFmpeg (Windows release builds)
 
-The Windows release bundles shared FFmpeg libraries built for FFmpeg branch
-`n9.0.2` at commit `7adfbe40dcde598f93a6963d2f7b22cd75202ccc`
+The 64-bit Windows release bundles shared FFmpeg libraries built for FFmpeg
+branch `n9.0.2` at commit `7adfbe40dcde598f93a6963d2f7b22cd75202ccc`
 (`n9.0.2-39-g7adfbe40dc`) by the FFmpeg-Builds project:
 
 - Immutable release tag: `autobuild-2026-10-31-12-59`
@@ -14,8 +14,11 @@ The Windows release bundles shared FFmpeg libraries built for FFmpeg branch
 - FFmpeg source: <https://github.com/FFmpeg/FFmpeg/tree/7adfbe40dcde598f93a6963d2f7b22cd75202ccc>
 - Build scripts: <https://github.com/BtbN/FFmpeg-Builds/tree/5031c6f1082414e53688d39e521849905071070d>
 
-The exact corresponding source snapshots are verified by SHA-256 and attached
-to the same GitHub release as the Windows installer:
+The 32-bit Windows release compiles the same pinned FFmpeg commit from source
+using `scripts/build-ffmpeg-windows32.sh` with MSVC, statically links it into
+the playback engine, and uses Windows SChannel for TLS. The exact corresponding
+source snapshots are verified by SHA-256 and attached to the same GitHub release
+as the Windows installers:
 
 - `ffmpeg-source-7adfbe40dc.tar.gz` — FFmpeg commit `7adfbe40dcde598f93a6963d2f7b22cd75202ccc`
   — SHA-256 `4babda050dcfccb1194dd2a9e75b5e5ec1aa33b3e99d4f6a7106b6337b6b4a0c`

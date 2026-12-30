@@ -59,9 +59,9 @@ Pre-built binaries, source archives, and `SHA256SUMS.txt` checksums are attached
 | Platform | Download | Notes |
 | --- | --- | --- |
 | **Firestick / Fire TV** | Downloader code: **`6711683`** | Sideload APK with embedded OpenGL / libmpv support. |
-| **Android & Android TV** | Universal `.apk` (`arm64-v8a`, `armeabi-v7a`, `x86_64`) | Native Rust/libmpv runtime is bundled for all three Android ABIs. |
-| **Windows** | NSIS installer | Tauri app with the HTML interface and bundled Rust/FFmpeg playback runtime. |
-| **macOS** | `.dmg` | Bundled mpv opens in its native video window. |
+| **Android & Android TV** | Separate `.apk` files (`arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`) | Native Rust/libmpv runtime is bundled for every Android ABI. |
+| **Windows** | NSIS installer (64-bit x64 and 32-bit x86) | Tauri app with the HTML interface and bundled Rust/FFmpeg playback runtime. |
+| **macOS** | `.dmg` and `.pkg` (Apple Silicon arm64 and Intel x86_64) | Bundled mpv opens in its native video window. |
 | **Linux** | `.AppImage` / `.deb` | Bundled mpv opens in its native video window. |
 
 Verify downloads against `SHA256SUMS.txt` from the same release.
@@ -127,7 +127,7 @@ npm test
 npm run tauri:dev
 ```
 
-The GitHub Actions workflow builds Windows, macOS, Linux, and Android packages. It bundles mpv/FFmpeg with desktop packages and native Rust/libmpv libraries with each Android APK ABI. Push to `RUST-PLAYER` to build artifacts, run the release workflow manually, or push a `rust-v*` tag to publish a GitHub release.
+The GitHub Actions workflow builds 32-bit and 64-bit Windows installers, Apple Silicon and Intel macOS DMG/PKG packages, Linux packages, and Android APKs for `arm64-v8a`, `armeabi-v7a`, `x86`, and `x86_64`. It bundles mpv/FFmpeg with desktop packages and native Rust/libmpv libraries with each Android APK ABI. Push to `RUST-PLAYER` to build artifacts, run the release workflow manually, or push a `rust-v*` tag to publish a GitHub release.
 
 ---
 

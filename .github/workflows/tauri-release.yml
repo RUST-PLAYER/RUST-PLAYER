@@ -100,10 +100,15 @@ jobs:
           Copy-Item THIRD_PARTY_NOTICES.md src-tauri\resources\player\
           Copy-Item licenses\FFmpeg-LGPLv2.1.txt src-tauri\resources\player\licenses\
       - run: npm run tauri:build -- --bundles nsis
+      - name: Stage 64-bit Windows installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item 'src-tauri\target\release\bundle\nsis\*.exe' dist\rust-player-windows-x64-setup.exe
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: rust-player-windows
-          path: src-tauri/target/release/bundle/nsis/*.exe
+          name: rust-player-windows-x64
+          path: dist/*.exe
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -113,11 +118,128 @@ jobs:
             ${{ runner.temp }}/ffmpeg-builds-5031c6f1.tar.gz
           if-no-files-found: error
 
+  windows32-engine:
+    runs-on: windows-latest
+    env:
+      FFMPEG_COMMIT: 7adfbe40dcde598f93a6963d2f7b22cd75202ccc
+      FFMPEG_SOURCE_URL: https://github.com/FFmpeg/FFmpeg/archive/7adfbe40dcde598f93a6963d2f7b22cd75202ccc.tar.gz
+      FFMPEG_SOURCE_SHA256: 4BABDA050DCFCCB1194DD2A9E75B5E5EC1AA33B3E99D4F6A7106B6337B6B4A0C
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install MSYS2 FFmpeg build tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & 'C:\msys64\usr\bin\bash.exe' -lc 'pacman -S --needed --noconfirm make nasm || { pacman -Syu --noconfirm; pacman -S --needed --noconfirm make nasm; }'
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to install MSYS2 make and nasm.' }
+      - name: Build pinned FFmpeg 9.0 for 32-bit Windows (static)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:FFMPEG_COMMIT -notmatch '^[0-9a-f]{40}$') {
+            throw 'FFMPEG_COMMIT must be a full 40-character commit SHA.'
+          }
+          if ($env:FFMPEG_SOURCE_URL -ne "https://github.com/FFmpeg/FFmpeg/archive/$($env:FFMPEG_COMMIT).tar.gz") {
+            throw 'FFmpeg source URL must pin the exact FFMPEG_COMMIT archive.'
+          }
+          if ($env:FFMPEG_SOURCE_SHA256 -notmatch '^[0-9A-Fa-f]{64}$') {
+            throw 'FFmpeg source archive SHA-256 is missing or invalid.'
+          }
+          $archive = "$env:RUNNER_TEMP\ffmpeg-source-$($env:FFMPEG_COMMIT.Substring(0, 10)).tar.gz"
+          Invoke-WebRequest -Uri $env:FFMPEG_SOURCE_URL -OutFile $archive
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash
+          if ($actual -ne $env:FFMPEG_SOURCE_SHA256) { throw "FFmpeg source archive SHA-256 mismatch: $actual" }
+          $extract = "$env:RUNNER_TEMP\ffmpeg-source-x86"
+          Remove-Item -Recurse -Force $extract -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $extract | Out-Null
+          tar -xzf $archive -C $extract
+          $source = (Get-ChildItem $extract -Directory | Select-Object -First 1).FullName
+          $prefix = "$env:RUNNER_TEMP\ffmpeg-win32"
+          Remove-Item -Recurse -Force $prefix -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $prefix | Out-Null
+
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual Studio C++ x86 tools were not found.' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvarsall.bat'
+          $vcLines = & cmd.exe /c "`"$vcvars`" x86 >nul && set"
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to initialize the x86 MSVC environment.' }
+          foreach ($line in $vcLines) {
+            if ($line -match '^(INCLUDE|LIB|LIBPATH|PATH|Platform|VSCMD_ARG_TGT_ARCH|WindowsSdkDir|WindowsSDKVersion|VCINSTALLDIR|VCToolsInstallDir)=(.*)$') {
+              [Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process')
+            }
+          }
+
+          $env:MSYS2_PATH_TYPE = 'inherit'
+          if ($env:PATH -notlike '*C:\msys64\usr\bin*') {
+            $env:PATH = "C:\msys64\usr\bin;$env:PATH"
+          }
+          $script = (Join-Path $env:GITHUB_WORKSPACE 'scripts/build-ffmpeg-windows32.sh') -replace '\\', '/'
+          $sourceUnix = $source -replace '\\', '/'
+          $prefixUnix = $prefix -replace '\\', '/'
+          & 'C:\msys64\usr\bin\bash.exe' -lc "bash '$script' '$sourceUnix' '$prefixUnix'"
+          if ($LASTEXITCODE -ne 0) { throw '32-bit FFmpeg build failed.' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ffmpeg-win32-static
+          path: ${{ runner.temp }}/ffmpeg-win32
+          if-no-files-found: error
+
+  windows32:
+    runs-on: windows-latest
+    needs: windows32-engine
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: i686-pc-windows-msvc
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            ./src-tauri -> target
+            ./engine -> target
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ffmpeg-win32-static
+          path: win32-engine
+      - run: npm ci
+      - name: Build the 32-bit playback engine
+        shell: pwsh
+        env:
+          FFMPEG_DIR: ${{ github.workspace }}\win32-engine
+          BINDGEN_EXTRA_CLANG_ARGS: --target=i686-pc-windows-msvc
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --target i686-pc-windows-msvc --features ffmpeg-static --manifest-path engine/Cargo.toml
+          New-Item -ItemType Directory -Force -Path src-tauri/resources/player/licenses | Out-Null
+          Copy-Item engine\target\i686-pc-windows-msvc\release\rustplay.exe src-tauri\resources\player\rustplay.exe
+          Copy-Item THIRD_PARTY_NOTICES.md src-tauri\resources\player\
+          Copy-Item licenses\FFmpeg-LGPLv2.1.txt src-tauri\resources\player\licenses\
+      - run: npm run tauri:build -- --target i686-pc-windows-msvc --bundles nsis
+      - name: Stage 32-bit Windows installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item 'src-tauri\target\i686-pc-windows-msvc\release\bundle\nsis\*.exe' dist\rust-player-windows-x86-setup.exe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rust-player-windows-x86
+          path: dist/*.exe
+          if-no-files-found: error
+
   macos:
-    # macos-latest/macos-26 (arm64) and macos-15-intel were queueing past
-    # GitHub's 15-minute timeout; macos-26-intel consistently schedules in
-    # seconds, so build on that runner.
-    runs-on: macos-26-intel
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26-intel
+            arch: x86_64
+          - runner: macos-26
+            arch: arm64
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -157,10 +279,21 @@ jobs:
       - run: npm run tauri:build -- --bundles app,dmg
       - name: Verify the playback engine is inside the app
         run: test -x "src-tauri/target/release/bundle/macos/Rust Player.app/Contents/Resources/player/rustplay"
+      - name: Stage DMG and PKG
+        run: |
+          mkdir -p dist
+          dmg="$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' -print -quit)"
+          [[ -n "$dmg" ]] || { echo 'No DMG produced' >&2; exit 1; }
+          cp "$dmg" "dist/rust-player-macos-${{ matrix.arch }}.dmg"
+          pkgbuild --component "src-tauri/target/release/bundle/macos/Rust Player.app" \
+            --install-location /Applications \
+            "dist/rust-player-macos-${{ matrix.arch }}.pkg"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: rust-player-macos
-          path: src-tauri/target/release/bundle/dmg/*.dmg
+          name: rust-player-macos-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/*.pkg
           if-no-files-found: error
 
   linux:
@@ -242,7 +375,7 @@ jobs:
           mv "$RUNNER_TEMP/android-ndk-r30" "$ANDROID_HOME/ndk/30.0.16248370"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
@@ -286,7 +419,7 @@ jobs:
           ls -la "$NDK_HOME"
           npm run tauri -- android init --ci
           bash scripts/package-android-native-player.sh
-          npm run tauri -- android build --apk --split-per-abi --target aarch64 armv7 x86_64
+          npm run tauri -- android build --apk --split-per-abi --target aarch64 armv7 i686 x86_64
       - name: Sign APK
         env:
           KEYSTORE_B64: ${{ secrets.PULSE_ANDROID_KEYSTORE_BASE64 }}
@@ -324,13 +457,24 @@ jobs:
           [[ "${#unsigned[@]}" -gt 0 ]] || { echo 'No APK produced' >&2; exit 1; }
           mkdir -p dist
           for apk in "${unsigned[@]}"; do
+            abi_dir="$(basename "$(dirname "$(dirname "$apk")")")"
             base="$(basename "$apk" -unsigned.apk)"
-            case "$base" in
-              app-universal-release) out="rust-player-android.apk" ;;
-              app-arm64-release) out="rust-player-android-arm64-v8a.apk" ;;
-              app-armv7-release) out="rust-player-android-armeabi-v7a.apk" ;;
-              app-x86_64-release) out="rust-player-android-x86_64.apk" ;;
-              *) out="rust-player-${base}.apk" ;;
+            case "$abi_dir" in
+              universal) out="rust-player-android-universal.apk" ;;
+              arm64|arm64-v8a) out="rust-player-android-arm64-v8a.apk" ;;
+              arm|armv7|armeabi-v7a) out="rust-player-android-armeabi-v7a.apk" ;;
+              x86) out="rust-player-android-x86.apk" ;;
+              x86_64) out="rust-player-android-x86_64.apk" ;;
+              *)
+                case "$base" in
+                  app-universal-release) out="rust-player-android-universal.apk" ;;
+                  app-arm64-release) out="rust-player-android-arm64-v8a.apk" ;;
+                  app-armv7-release) out="rust-player-android-armeabi-v7a.apk" ;;
+                  app-x86-release) out="rust-player-android-x86.apk" ;;
+                  app-x86_64-release) out="rust-player-android-x86_64.apk" ;;
+                  *) out="rust-player-${base}.apk" ;;
+                esac
+                ;;
             esac
             "$tools/zipalign" -f -p 4 "$apk" dist/aligned.apk
             "$tools/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD \
@@ -347,7 +491,7 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/tags/rust-v')
-    needs: [windows, macos, linux, android]
+    needs: [windows, windows32, macos, linux, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
