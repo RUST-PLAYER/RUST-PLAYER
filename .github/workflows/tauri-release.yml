@@ -258,6 +258,20 @@ jobs:
         with:
           path: ${{ runner.temp }}/rust-player-mpv-prefix
           key: ${{ runner.os }}-${{ runner.arch }}-mpv-android-${{ hashFiles('scripts/package-android-native-player.sh') }}
+      - name: Cache cargo-ndk
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-ndk-v1
+      - name: Cache Gradle dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-${{ runner.arch }}-gradle-android-${{ hashFiles('package-lock.json', 'src-tauri/tauri.conf.json') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-gradle-android-
       - name: Initialize Tauri Android and build APK
         env:
           MPV_ANDROID_PREFIX_CACHE: ${{ runner.temp }}/rust-player-mpv-prefix

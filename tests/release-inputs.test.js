@@ -144,3 +144,14 @@ test('build caches are keyed by the pinned build scripts', () => {
   assert.match(workflow, /hashFiles\('scripts\/build-ffmpeg\.sh'\)/);
   assert.match(workflow, /hashFiles\('scripts\/package-android-native-player\.sh'\)/);
 });
+
+test('Android build reuses native, cargo-ndk, and Gradle caches', () => {
+  assert.match(workflow, /Cache Android native player build/);
+  assert.match(workflow, /path: \$\{\{ runner\.temp \}\}\/rust-player-mpv-prefix/);
+  assert.match(workflow, /MPV_ANDROID_PREFIX_CACHE: \$\{\{ runner\.temp \}\}\/rust-player-mpv-prefix/);
+  assert.match(workflow, /Cache cargo-ndk/);
+  assert.match(workflow, /path: ~\/\.cargo\/bin\/cargo-ndk/);
+  assert.match(workflow, /Cache Gradle dependencies/);
+  assert.match(workflow, /~\/\.gradle\/caches/);
+  assert.match(workflow, /hashFiles\('package-lock\.json', 'src-tauri\/tauri\.conf\.json'\)/);
+});
