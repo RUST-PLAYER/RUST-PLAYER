@@ -128,6 +128,13 @@ test('Android release signing uses configured repository secrets and fails close
   assert.doesNotMatch(workflow, /secrets\.ANDROID_/);
 });
 
+test('release workflow can report VirusTotal results after publishing', () => {
+  assert.match(workflow, /^  virustotal:/m);
+  assert.match(workflow, /needs: publish/);
+  assert.match(workflow, /secrets\.VIRUSTOTAL_API_KEY/);
+  assert.match(workflow, /RELEASE_TAG: \$\{\{ github\.ref_name \}\}/);
+});
+
 test('build caches are keyed by the pinned build scripts', () => {
   assert.match(workflow, /hashFiles\('scripts\/build-ffmpeg\.sh'\)/);
   assert.match(workflow, /hashFiles\('scripts\/package-android-native-player\.sh'\)/);

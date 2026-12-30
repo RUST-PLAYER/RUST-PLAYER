@@ -115,7 +115,7 @@ Rust Player keeps its interface in `index.html` and the supporting frontend file
 - Local/private network and unencrypted HTTP access require explicit per-playlist consent. Redirect destinations are revalidated, and unpinnable fallback hosts fail closed.
 - Playlist data and credentials stay on your device. Passwords are only saved when you opt in, and the UI warns that saved passwords are stored unencrypted locally.
 - Release artifacts are published with `SHA256SUMS.txt`; third-party licenses and corresponding source links are recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- When the optional `VirusTotal release scan` workflow is enabled with a `VIRUSTOTAL_API_KEY` repository secret, each release gets a VirusTotal results table appended to its GitHub release notes and workflow summary.
+- When the optional VirusTotal scan is enabled with a `VIRUSTOTAL_API_KEY` repository secret, each release gets a VirusTotal results table appended to its GitHub release notes and workflow summary.
 
 ---
 
