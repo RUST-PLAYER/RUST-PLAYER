@@ -17,6 +17,11 @@ jobs:
           node-version: 24
           cache: npm
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            ./src-tauri -> target
+            ./native-player -> target
       - run: npm ci
       - run: npm test
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
@@ -49,7 +54,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: |
+            ./src-tauri -> target
+            ./engine -> target
       - run: npm ci
       - name: Download pinned FFmpeg 9.0 (Windows LGPL shared build)
         shell: pwsh
@@ -145,11 +152,20 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: |
+            ./src-tauri -> target
+            ./engine -> target
       - run: npm ci
       - name: Install FFmpeg build dependencies
         run: brew install nasm
+      - name: Cache FFmpeg source build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/ffmpeg-install
+          key: ${{ runner.os }}-${{ runner.arch }}-ffmpeg-${{ hashFiles('scripts/build-ffmpeg.sh') }}
       - name: Build FFmpeg from source (static)
+        env:
+          BUILD_ROOT: ${{ runner.temp }}
         run: |
           prefix=$(bash scripts/build-ffmpeg.sh)
           echo "FFMPEG_DIR=$prefix" >> "$GITHUB_ENV"
@@ -184,7 +200,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: |
+            ./src-tauri -> target
+            ./engine -> target
       - name: Install Linux Tauri dependencies
         run: |
           sudo apt-get update
@@ -197,7 +215,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/meson-bin"
           ln -s "$RUNNER_TEMP/meson-venv/bin/meson" "$RUNNER_TEMP/meson-bin/meson"
           echo "$RUNNER_TEMP/meson-bin" >> "$GITHUB_PATH"
+      - name: Cache FFmpeg source build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/ffmpeg-install
+          key: ${{ runner.os }}-${{ runner.arch }}-ffmpeg-${{ hashFiles('scripts/build-ffmpeg.sh') }}
       - name: Build FFmpeg from source (static)
+        env:
+          BUILD_ROOT: ${{ runner.temp }}
         run: |
           prefix=$(bash scripts/build-ffmpeg.sh)
           echo "FFMPEG_DIR=$prefix" >> "$GITHUB_ENV"
@@ -244,7 +269,9 @@ jobs:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: |
+            ./src-tauri -> target
+            ./native-player -> target
       - run: npm ci
       - name: Install a current Meson
         run: |
@@ -253,7 +280,14 @@ jobs:
           mkdir -p "$RUNNER_TEMP/meson-bin"
           ln -s "$RUNNER_TEMP/meson-venv/bin/meson" "$RUNNER_TEMP/meson-bin/meson"
           echo "$RUNNER_TEMP/meson-bin" >> "$GITHUB_PATH"
+      - name: Cache Android native player build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/rust-player-mpv-prefix
+          key: ${{ runner.os }}-${{ runner.arch }}-mpv-android-${{ hashFiles('scripts/package-android-native-player.sh') }}
       - name: Initialize Tauri Android and build APK
+        env:
+          MPV_ANDROID_PREFIX_CACHE: ${{ runner.temp }}/rust-player-mpv-prefix
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           export NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
@@ -265,32 +299,33 @@ jobs:
           npm run tauri -- android build --apk --target aarch64 armv7 x86_64
       - name: Sign APK
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEYSTORE_B64: ${{ secrets.PULSE_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.PULSE_ANDROID_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.PULSE_ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.PULSE_ANDROID_KEY_ALIAS }}
         run: |
-          ks="$RUNNER_TEMP/release.jks"
+          ks="$RUNNER_TEMP/release.p12"
           is_release=false
           if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF" == refs/tags/rust-v* ]]; then
             is_release=true
           fi
           if [[ -z "$KEYSTORE_B64" ]]; then
             if [[ "$is_release" == "true" ]]; then
-              echo "::error::Release tags require ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS signing secrets."
+              echo "::error::Release tags require PULSE_ANDROID_KEYSTORE_BASE64, PULSE_ANDROID_STORE_PASSWORD, PULSE_ANDROID_KEY_PASSWORD and PULSE_ANDROID_KEY_ALIAS signing secrets."
               exit 1
             fi
             echo "::warning::No signing secrets; using a temporary test key for this non-release build (updates will not install over it)"
-            export KEYSTORE_PASSWORD=android KEY_ALIAS=test
+            export KEYSTORE_PASSWORD=android KEY_PASSWORD=android KEY_ALIAS=test
             keytool -genkeypair -keystore "$ks" -storepass android -keypass android -alias test \
               -keyalg RSA -keysize 2048 -validity 365 -dname "CN=Rust Player Test"
           else
-            if [[ -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" ]]; then
-              echo "::error::ANDROID_KEYSTORE_B64 is set but ANDROID_KEYSTORE_PASSWORD or ANDROID_KEY_ALIAS is missing."
+            if [[ -z "$KEYSTORE_PASSWORD" || -z "$KEY_PASSWORD" || -z "$KEY_ALIAS" ]]; then
+              echo "::error::PULSE_ANDROID_KEYSTORE_BASE64 is set but PULSE_ANDROID_STORE_PASSWORD, PULSE_ANDROID_KEY_PASSWORD or PULSE_ANDROID_KEY_ALIAS is missing."
               exit 1
             fi
             echo "$KEYSTORE_B64" | base64 -d > "$ks"
             if ! keytool -list -keystore "$ks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-              echo "::error::Android signing keystore, password, or alias could not be validated."
+              echo "::error::Android signing keystore, store password, or alias could not be validated."
               exit 1
             fi
           fi
@@ -300,7 +335,7 @@ jobs:
           mkdir -p dist
           "$tools/zipalign" -f -p 4 "$unsigned" dist/aligned.apk
           "$tools/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD \
-            --out dist/rust-player-android.apk dist/aligned.apk
+            --key-pass env:KEY_PASSWORD --out dist/rust-player-android.apk dist/aligned.apk
           rm dist/aligned.apk "$ks"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

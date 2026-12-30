@@ -110,3 +110,23 @@ test('macOS/Linux FFmpeg source is pinned to a full commit and verified', () => 
   assert.ok(notices.includes('tag `n9.1`'));
   assert.doesNotMatch(notices, /FFmpeg\/FFmpeg\/tree\/n9\.1/);
 });
+
+test('Android release signing uses configured repository secrets and fails closed', () => {
+  for (const secret of [
+    'PULSE_ANDROID_KEYSTORE_BASE64',
+    'PULSE_ANDROID_STORE_PASSWORD',
+    'PULSE_ANDROID_KEY_PASSWORD',
+    'PULSE_ANDROID_KEY_ALIAS'
+  ]) {
+    assert.ok(workflow.includes(`secrets.${secret}`), `workflow must reference repository secret ${secret}`);
+  }
+  assert.match(workflow, /Release tags require PULSE_ANDROID_KEYSTORE_BASE64/);
+  assert.match(workflow, /--ks-pass env:KEYSTORE_PASSWORD/);
+  assert.match(workflow, /--key-pass env:KEY_PASSWORD/);
+  assert.doesNotMatch(workflow, /secrets\.ANDROID_/);
+});
+
+test('build caches are keyed by the pinned build scripts', () => {
+  assert.match(workflow, /hashFiles\('scripts\/build-ffmpeg\.sh'\)/);
+  assert.match(workflow, /hashFiles\('scripts\/package-android-native-player\.sh'\)/);
+});
