@@ -83,6 +83,7 @@ impl AudioOutput {
                     needs_rebase = true;
                     *feeder_clock.base.lock().unwrap() = 0.0;
                     *feeder_clock.played.lock().unwrap() = 0;
+                    *feeder_clock.latency.lock().unwrap() = 0.0;
                     feeder_shared.frames_played.store(0, Ordering::SeqCst);
                     *feeder_clock.active.lock().unwrap() = false;
                 }
@@ -102,6 +103,9 @@ impl AudioOutput {
                     }
                     let take = room.min(pending_output.len());
                     ring.extend(pending_output.drain(..take));
+                    if !ring.is_empty() && !*feeder_clock.active.lock().unwrap() {
+                        *feeder_clock.active.lock().unwrap() = true;
+                    }
                     if !pending_output.is_empty() {
                         drop(ring);
                         std::thread::sleep(Duration::from_millis(5));
@@ -129,11 +133,12 @@ impl AudioOutput {
                 if needs_rebase {
                     needs_rebase = false;
                     feeder_shared.ring.lock().unwrap().clear();
-                    *feeder_clock.base.lock().unwrap() = frame.pts.max(0.0);
+                    *feeder_clock.base.lock().unwrap() = frame.pts;
                     *feeder_clock.rate.lock().unwrap() = feeder_shared.device_rate;
                     feeder_shared.frames_played.store(0, Ordering::SeqCst);
                     *feeder_clock.played.lock().unwrap() = 0;
-                    *feeder_clock.active.lock().unwrap() = true;
+                    *feeder_clock.latency.lock().unwrap() = 0.0;
+                    *feeder_clock.active.lock().unwrap() = false;
                     carry_pts = Some(frame.pts);
                     resampler = LinearResampler::default();
                 } else if carry_pts.is_some_and(|prev| (frame.pts - prev).abs() > PTS_JUMP_SECONDS)
@@ -142,10 +147,13 @@ impl AudioOutput {
                     // format rotation) re-bases the master clock.
                     feeder_shared.ring.lock().unwrap().clear();
                     pending_output.clear();
-                    *feeder_clock.base.lock().unwrap() = frame.pts.max(0.0);
+                    *feeder_clock.base.lock().unwrap() = frame.pts;
                     feeder_shared.frames_played.store(0, Ordering::SeqCst);
                     *feeder_clock.played.lock().unwrap() = 0;
+                    *feeder_clock.latency.lock().unwrap() = 0.0;
+                    *feeder_clock.active.lock().unwrap() = false;
                     carry_pts = Some(frame.pts);
+                    resampler = LinearResampler::default();
                 } else {
                     carry_pts = Some(frame.pts);
                 }
@@ -163,7 +171,7 @@ impl AudioOutput {
                 {
                     let shared = shared.clone();
                     let clock = clock.clone();
-                    move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
                         let channels = shared.device_channels.max(1);
                         let n = data.len() / channels;
                         let mut ring = shared.ring.lock().unwrap();
@@ -171,18 +179,32 @@ impl AudioOutput {
                         let paused = shared.paused.load(Ordering::Relaxed);
                         let mut consumed = 0usize;
                         for frame_idx in 0..n {
+                            let mut had_sample = false;
                             for ch in 0..channels {
                                 let sample = if paused {
                                     0.0
+                                } else if let Some(sample) = ring.pop_front() {
+                                    had_sample = true;
+                                    sample * gain
                                 } else {
-                                    ring.pop_front().unwrap_or(0.0) * gain
+                                    0.0
                                 };
                                 data[frame_idx * channels + ch] = sample;
                             }
-                            if !paused {
+                            if !paused && had_sample {
                                 consumed += 1;
                             }
                         }
+                        let rate = shared.device_rate.max(1) as f64;
+                        let timestamp = info.timestamp();
+                        let reported_latency = timestamp
+                            .playback
+                            .duration_since(&timestamp.callback)
+                            .map(|duration| duration.as_secs_f64())
+                            .unwrap_or(0.0);
+                        let buffer_latency = n as f64 / rate;
+                        let extra_latency = (reported_latency - buffer_latency).max(0.0);
+                        *clock.latency.lock().unwrap() = consumed as f64 / rate + extra_latency;
                         if consumed > 0 {
                             shared
                                 .frames_played
@@ -216,6 +238,7 @@ impl AudioOutput {
         self.shared.frames_played.store(0, Ordering::SeqCst);
         *self.clock.base.lock().unwrap() = 0.0;
         *self.clock.played.lock().unwrap() = 0;
+        *self.clock.latency.lock().unwrap() = 0.0;
         *self.clock.active.lock().unwrap() = false;
     }
 
@@ -244,60 +267,116 @@ fn mixdown_stereo(samples: &[f32]) -> Vec<f32> {
     out
 }
 
-/// Linear-interpolation resampler carrying a fractional position across calls.
+/// Linear-interpolation resampler carrying the fractional source position
+/// across input frames so chunk boundaries remain continuous and the first
+/// decoded sample is emitted immediately (no startup offset).
 #[derive(Default)]
 struct LinearResampler {
     prev_l: f32,
     prev_r: f32,
     have_prev: bool,
-    frac: f64,
+    /// Position of the next output sample relative to the next input chunk's
+    /// first sample, in input-sample units. May be in (-1, 0) at a boundary.
+    pos: f64,
 }
 
 impl LinearResampler {
     fn process(&mut self, input: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
         if src_rate == dst_rate {
-            self.have_prev = false;
+            *self = Self::default();
             return input.to_vec();
         }
-        let ratio = src_rate as f64 / dst_rate as f64;
         let frames = input.len() / 2;
+        if frames == 0 {
+            return Vec::new();
+        }
+        let ratio = src_rate as f64 / dst_rate as f64;
         let mut out = Vec::with_capacity(((frames as f64) / ratio).ceil() as usize + 2);
 
-        let mut prev_l = self.prev_l;
-        let mut prev_r = self.prev_r;
-        let mut have_prev = self.have_prev;
-        let mut pos = self.frac;
-
-        let mut index = 0usize;
+        if !self.have_prev {
+            self.pos = 0.0;
+        }
+        let mut x = self.pos;
+        let last = frames - 1;
         loop {
-            if pos >= 1.0 {
-                if index + 1 < frames {
-                    prev_l = input[index * 2];
-                    prev_r = input[index * 2 + 1];
-                    have_prev = true;
-                    index += 1;
-                    pos -= 1.0;
+            if x < 0.0 {
+                if !self.have_prev {
+                    x = 0.0;
                     continue;
                 }
+                if x < -1.0 {
+                    break;
+                }
+                let t = (x + 1.0) as f32;
+                let cur_l = input[0];
+                let cur_r = input[1];
+                out.push(self.prev_l + (cur_l - self.prev_l) * t);
+                out.push(self.prev_r + (cur_r - self.prev_r) * t);
+            } else if x <= last as f64 {
+                let index = x.floor() as usize;
+                if index + 1 < frames {
+                    let t = (x - index as f64) as f32;
+                    let a_l = input[index * 2];
+                    let a_r = input[index * 2 + 1];
+                    let b_l = input[(index + 1) * 2];
+                    let b_r = input[(index + 1) * 2 + 1];
+                    out.push(a_l + (b_l - a_l) * t);
+                    out.push(a_r + (b_r - a_r) * t);
+                } else {
+                    out.push(input[last * 2]);
+                    out.push(input[last * 2 + 1]);
+                }
+            } else {
                 break;
             }
-            if !have_prev || index >= frames {
-                break;
-            }
-            let cur_l = input[index * 2];
-            let cur_r = input[index * 2 + 1];
-            let t = pos as f32;
-            out.push(prev_l + (cur_l - prev_l) * t);
-            out.push(prev_r + (cur_r - prev_r) * t);
-            pos += ratio;
+            x += ratio;
         }
 
-        if index < frames {
-            self.prev_l = input[index * 2];
-            self.prev_r = input[index * 2 + 1];
-            self.have_prev = true;
-        }
-        self.frac = pos;
+        self.prev_l = input[last * 2];
+        self.prev_r = input[last * 2 + 1];
+        self.have_prev = true;
+        self.pos = x - frames as f64;
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LinearResampler;
+
+    #[test]
+    fn resampler_emits_first_sample_and_preserves_duration() {
+        let mut resampler = LinearResampler::default();
+        let mut total_frames = 0usize;
+        let mut first = None;
+        for chunk in 0..10 {
+            let mut input = Vec::with_capacity(441 * 2);
+            for i in 0..441 {
+                let sample = ((chunk * 441 + i) as f32 * 0.001).sin();
+                input.push(sample);
+                input.push(sample);
+            }
+            let out = resampler.process(&input, 44_100, 48_000);
+            assert_eq!(out.len() % 2, 0);
+            if first.is_none() {
+                first = out.first().copied();
+            }
+            total_frames += out.len() / 2;
+        }
+        assert_eq!(first, Some(0.0));
+        // 4410 input frames at 44.1 kHz is 100 ms = 4800 frames at 48 kHz.
+        assert!((total_frames as i64 - 4800).abs() <= 1, "{total_frames}");
+    }
+
+    #[test]
+    fn resampler_is_continuous_for_constant_signal_and_rate_match() {
+        let mut resampler = LinearResampler::default();
+        let input = vec![0.25f32; 2 * 1024];
+        let out = resampler.process(&input, 44_100, 48_000);
+        assert!(out.iter().all(|sample| (sample - 0.25).abs() < 1e-6));
+        assert!(!out.is_empty());
+
+        let direct = vec![0.5f32; 2 * 100];
+        assert_eq!(resampler.process(&direct, 48_000, 48_000), direct);
     }
 }

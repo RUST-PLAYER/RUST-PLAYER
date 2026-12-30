@@ -54,6 +54,9 @@ pub struct SharedClock {
     /// Samples actually consumed by the device since `base` was set.
     pub played: Mutex<u64>,
     pub rate: Mutex<u32>,
+    /// Seconds between the callback consuming samples and those samples being
+    /// audible at the output device. Subtracted so video follows what is heard.
+    pub latency: Mutex<f64>,
     /// False while paused or before the first audio frame of an epoch.
     pub active: Mutex<bool>,
     /// Bumped on load/seek so threads can reset their baselines.
@@ -68,6 +71,7 @@ impl SharedClock {
             base: Mutex::new(0.0),
             played: Mutex::new(0.0_f64 as u64),
             rate: Mutex::new(48_000),
+            latency: Mutex::new(0.0),
             active: Mutex::new(false),
             epoch: AtomicU64::new(0),
         }
@@ -79,14 +83,19 @@ impl SharedClock {
             let base = *self.base.lock().unwrap();
             let played = *self.played.lock().unwrap();
             let rate = (*self.rate.lock().unwrap()).max(1);
-            base + played as f64 / rate as f64
+            let latency = *self.latency.lock().unwrap();
+            base + played as f64 / rate as f64 - latency
         } else {
             f64::NAN
         }
     }
 }
 
+/// Used for video-only/wall-clock pacing.
 const PRESENT_LEAD: f64 = 0.012;
+/// Deliberately present audio-tracked video a little after the audible sample
+/// so device/OS output latency can only make video late, never early.
+const AUDIO_VIDEO_DELAY: f64 = 0.030;
 const WALL_PTS_JUMP: f64 = 0.5;
 const AUDIO_STALL_TIMEOUT: Duration = Duration::from_millis(400);
 
@@ -490,7 +499,7 @@ impl Player {
                 },
             };
             let due = match audio_pos {
-                Some(pos) => frame.pts <= pos + PRESENT_LEAD,
+                Some(pos) => frame.pts + AUDIO_VIDEO_DELAY <= pos,
                 None => self.wall_clock.due(frame.pts, now, PRESENT_LEAD),
             };
             if due {
@@ -515,7 +524,7 @@ impl Player {
         }
         if let Some(pending) = self.pending_video.as_ref() {
             let remaining = match audio_pos {
-                Some(pos) => (pending.pts - PRESENT_LEAD - pos).max(0.0),
+                Some(pos) => (pending.pts + AUDIO_VIDEO_DELAY - pos).max(0.0),
                 None => self.wall_clock.remaining(pending.pts, now, PRESENT_LEAD),
             };
             self.next_present_at = Some(now + Duration::from_secs_f64(remaining));
@@ -703,8 +712,20 @@ impl IntoEvents for Event {
 
 #[cfg(test)]
 mod tests {
-    use super::{AudioClockTracker, WallClock, AUDIO_STALL_TIMEOUT, PRESENT_LEAD};
+    use super::{AudioClockTracker, SharedClock, WallClock, AUDIO_STALL_TIMEOUT, PRESENT_LEAD};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn shared_clock_subtracts_audio_output_latency() {
+        let clock = SharedClock::new();
+        *clock.base.lock().unwrap() = 10.0;
+        *clock.rate.lock().unwrap() = 48_000;
+        *clock.played.lock().unwrap() = 4800;
+        *clock.latency.lock().unwrap() = 0.02;
+        *clock.active.lock().unwrap() = true;
+        let position = clock.position();
+        assert!((position - 10.08).abs() < 1e-9, "{position}");
+    }
 
     #[test]
     fn wall_clock_paces_frames_instead_of_presenting_all_immediately() {
