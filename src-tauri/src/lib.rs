@@ -1,28 +1,292 @@
 use std::collections::HashMap;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::process::Child;
 use std::process::Command;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use std::io::Write;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+
 use base64::Engine as _;
 use chrono::{DateTime, NaiveDateTime};
+use playback_policy::{is_local_hostname, is_public_ip, PlaybackPolicy};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use regex::Regex;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use reqwest::header::{HeaderName, HeaderValue, CONTENT_TYPE, LOCATION};
 use reqwest::Client;
 use serde_json::{json, Value};
 use tauri::Emitter;
 #[allow(unused_imports)]
 use tauri::Manager;
 
-fn client() -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(|| Client::builder().build().unwrap_or_else(|_| Client::new()))
+const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_XML_INPUT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 10;
+const XML_CACHE_TTL: Duration = Duration::from_secs(300);
+const XML_CACHE_MAX_ENTRIES: usize = 8;
+const XML_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+const PRIVATE_NETWORK_BLOCKED: &str =
+    "This address is on a local or private network. Enable local network access for this playlist if you trust it.";
+const CLEARTEXT_HTTP_BLOCKED: &str =
+    "This connection uses unencrypted HTTP. Edit the playlist and confirm the HTTP warning to continue.";
+
+fn validate_media_launch(
+    url: &str,
+    allow_local: Option<bool>,
+    allow_http: Option<bool>,
+) -> Result<PlaybackPolicy, String> {
+    let policy = PlaybackPolicy::new(allow_local.unwrap_or(false), allow_http.unwrap_or(false));
+    playback_policy::validate_media_url(url, policy)?;
+    Ok(policy)
+}
+
+#[derive(Debug)]
+struct PublicOnlyResolver;
+
+impl Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            if is_local_hostname(&host) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "local hostname blocked",
+                )
+                .into());
+            }
+            let addrs: Vec<SocketAddr> = (host.as_str(), 0)
+                .to_socket_addrs()
+                .map_err(|error| std::io::Error::other(error.to_string()))?
+                .collect();
+            if addrs.is_empty() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "host did not resolve",
+                )
+                .into());
+            }
+            if addrs.iter().any(|addr| !is_public_ip(addr.ip())) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "private network address blocked",
+                )
+                .into());
+            }
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
+    }
+}
+
+fn client(allow_private: bool) -> Result<&'static Client, String> {
+    static PUBLIC_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    static PRIVATE_CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+    let slot = if allow_private {
+        &PRIVATE_CLIENT
+    } else {
+        &PUBLIC_CLIENT
+    };
+    slot.get_or_init(|| {
+        let builder = Client::builder()
+            // Redirects are followed manually so every hop is revalidated.
+            .redirect(reqwest::redirect::Policy::none());
+        let builder = if allow_private {
+            builder
+        } else {
+            // Re-check DNS at connection time to prevent DNS rebinding from
+            // bypassing the preflight URL validation below.
+            builder.dns_resolver(Arc::new(PublicOnlyResolver))
+        };
+        builder
+            .build()
+            .map_err(|_| "Could not initialize the HTTP client.".to_string())
+    })
+    .as_ref()
+    .map_err(Clone::clone)
+}
+
+/// Validates an HTTP(S) fetch target. Plain HTTP is rejected unless the caller
+/// has explicit `allow_http` consent. Unless `allow_private` is explicitly
+/// enabled, loopback, LAN, link-local and other non-public addresses are also
+/// rejected. DNS is resolved before the request; redirect hops go through this
+/// same check with the same consent flags.
+fn validate_fetch_url(
+    raw: &str,
+    allow_private: bool,
+    allow_http: bool,
+) -> Result<reqwest::Url, String> {
+    let url =
+        reqwest::Url::parse(raw).map_err(|_| "Enter a valid HTTP or HTTPS URL.".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("Only HTTP and HTTPS URLs are supported.".into());
+    }
+    if !allow_http && url.scheme() == "http" {
+        return Err(CLEARTEXT_HTTP_BLOCKED.into());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("URLs with embedded usernames or passwords are not supported.".into());
+    }
+    let host = url
+        .host_str()
+        .filter(|host| !host.is_empty())
+        .ok_or_else(|| "Enter a valid server host.".to_string())?;
+    let normalized_host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if !allow_private && is_local_hostname(&normalized_host) {
+        return Err(PRIVATE_NETWORK_BLOCKED.into());
+    }
+    if let Ok(ip) = normalized_host.parse::<IpAddr>() {
+        if !allow_private && !is_public_ip(ip) {
+            return Err(PRIVATE_NETWORK_BLOCKED.into());
+        }
+        return Ok(url);
+    }
+    if !allow_private {
+        let port = url
+            .port_or_known_default()
+            .unwrap_or(if url.scheme() == "https" { 443 } else { 80 });
+        let addrs: Vec<SocketAddr> = (normalized_host.as_str(), port)
+            .to_socket_addrs()
+            .map_err(|_| "Could not resolve the server host.".to_string())?
+            .collect();
+        if addrs.is_empty() {
+            return Err("Could not resolve the server host.".into());
+        }
+        if addrs.iter().any(|addr| !is_public_ip(addr.ip())) {
+            return Err(PRIVATE_NETWORK_BLOCKED.into());
+        }
+    }
+    Ok(url)
+}
+
+struct FetchOptions {
+    timeout: Duration,
+    fresh: bool,
+    headers: Vec<(String, String)>,
+    allow_private: bool,
+    allow_http: bool,
+}
+
+fn same_origin(left: &reqwest::Url, right: &reqwest::Url) -> bool {
+    left.scheme() == right.scheme()
+        && left.host_str() == right.host_str()
+        && left.port_or_known_default() == right.port_or_known_default()
+}
+
+fn resolve_redirect_url(
+    current: &reqwest::Url,
+    location: &str,
+    allow_private: bool,
+    allow_http: bool,
+) -> Result<reqwest::Url, String> {
+    let next = current
+        .join(location)
+        .map_err(|_| "Server sent an invalid redirect.".to_string())?;
+    validate_fetch_url(next.as_str(), allow_private, allow_http)
+}
+
+async fn send_get(url: &str, options: FetchOptions) -> Result<reqwest::Response, String> {
+    let client = client(options.allow_private)?;
+    let original = validate_fetch_url(url, options.allow_private, options.allow_http)?;
+    let mut current = original.clone();
+    for redirect in 0..=MAX_REDIRECTS {
+        let mut request = client.get(current.clone()).timeout(options.timeout);
+        if options.fresh {
+            request = request
+                .header("Cache-Control", "no-cache, no-store")
+                .header("Pragma", "no-cache");
+        }
+        // Only forward caller headers to same-origin hops. In particular, an
+        // HTTPS-to-HTTP redirect or any host/port change must never carry
+        // cookies, Authorization, or other credentials across the boundary.
+        if same_origin(&original, &current) {
+            for (key, value) in &options.headers {
+                let name = HeaderName::from_bytes(key.as_bytes())
+                    .map_err(|_| "Invalid request header.".to_string())?;
+                let value = HeaderValue::from_str(value)
+                    .map_err(|_| "Invalid request header.".to_string())?;
+                request = request.header(name, value);
+            }
+        }
+        let response = request.send().await.map_err(|_| {
+            "Cannot reach the server. Check the URL and internet connection.".to_string()
+        })?;
+        if response.status().is_redirection() {
+            if redirect == MAX_REDIRECTS {
+                return Err("Too many redirects.".into());
+            }
+            let location = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| "Server sent an invalid redirect.".to_string())?;
+            current = resolve_redirect_url(
+                &current,
+                location,
+                options.allow_private,
+                options.allow_http,
+            )?;
+            continue;
+        }
+        return Ok(response);
+    }
+    Err("Too many redirects.".into())
+}
+
+async fn read_limited_bytes(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err("Server response is too large.".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "Could not read the server response.".to_string())?
+    {
+        if bytes.len().saturating_add(chunk.len()) > limit {
+            return Err("Server response is too large.".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+async fn read_limited_text(response: reqwest::Response, limit: usize) -> Result<String, String> {
+    let bytes = read_limited_bytes(response, limit).await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn allowed_image_mime(value: &str) -> Option<&'static str> {
+    let mime = value
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match mime.as_str() {
+        "image/png" | "image/apng" => Some("image/png"),
+        "image/jpeg" | "image/jpg" | "image/pjpeg" => Some("image/jpeg"),
+        "image/gif" => Some("image/gif"),
+        "image/webp" => Some("image/webp"),
+        "image/bmp" | "image/x-ms-bmp" => Some("image/bmp"),
+        "image/x-icon" | "image/vnd.microsoft.icon" => Some("image/x-icon"),
+        "image/avif" => Some("image/avif"),
+        // SVG can contain active content, so it is deliberately not accepted.
+        _ => None,
+    }
 }
 
 fn encode_component(input: &str) -> String {
@@ -47,33 +311,66 @@ async fn http_request(
     timeout_ms: Option<u64>,
     fresh: Option<bool>,
     headers: Option<HashMap<String, String>>,
+    allow_private: Option<bool>,
+    allow_http: Option<bool>,
 ) -> Result<Value, String> {
-    let mut request = client()
-        .get(&url)
-        .timeout(Duration::from_millis(timeout_ms.unwrap_or(20_000)));
-
-    if fresh.unwrap_or(false) {
-        request = request
-            .header("Cache-Control", "no-cache, no-store")
-            .header("Pragma", "no-cache");
-    }
-    if let Some(headers) = headers {
-        for (key, value) in headers {
-            request = request.header(key, value);
-        }
-    }
-
-    let response = request.send().await.map_err(|e| e.to_string())?;
+    let response = send_get(
+        &url,
+        FetchOptions {
+            timeout: Duration::from_millis(timeout_ms.unwrap_or(20_000)),
+            fresh: fresh.unwrap_or(false),
+            headers: headers.unwrap_or_default().into_iter().collect(),
+            allow_private: allow_private.unwrap_or(false),
+            allow_http: allow_http.unwrap_or(false),
+        },
+    )
+    .await?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("Server returned {}", status.as_u16()));
     }
 
-    let body = response.text().await.map_err(|e| e.to_string())?;
+    let body = read_limited_text(response, MAX_RESPONSE_BYTES).await?;
     if response_type.as_deref() == Some("text") {
         return Ok(Value::String(body));
     }
-    serde_json::from_str(&body).map_err(|e| format!("Invalid JSON response: {e}"))
+    serde_json::from_str(&body).map_err(|_| "Invalid JSON response.".to_string())
+}
+
+#[tauri::command]
+async fn image_request(
+    url: String,
+    timeout_ms: Option<u64>,
+    allow_private: Option<bool>,
+    allow_http: Option<bool>,
+) -> Result<Value, String> {
+    let response = send_get(
+        &url,
+        FetchOptions {
+            timeout: Duration::from_millis(timeout_ms.unwrap_or(15_000).clamp(1_000, 30_000)),
+            fresh: false,
+            headers: Vec::new(),
+            allow_private: allow_private.unwrap_or(false),
+            allow_http: allow_http.unwrap_or(false),
+        },
+    )
+    .await?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("Server returned {}", status.as_u16()));
+    }
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    let mime = allowed_image_mime(content_type)
+        .ok_or_else(|| "The server did not return a supported image.".to_string())?;
+    let bytes = read_limited_bytes(response, MAX_IMAGE_BYTES).await?;
+    Ok(json!({
+        "mime": mime,
+        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+    }))
 }
 
 #[tauri::command]
@@ -82,29 +379,45 @@ async fn stalker_request(
     mac: String,
     token: Option<String>,
     params: String,
+    allow_private: Option<bool>,
+    allow_http: Option<bool>,
 ) -> Result<Value, String> {
     let mut root = portal_url.as_str();
     if root.len() >= 2 && root.as_bytes()[root.len() - 2..].eq_ignore_ascii_case(b"/c") {
         root = &root[..root.len() - 2];
     }
     let endpoint = format!("{root}/portal.php?{params}&JsHttpRequest=1-xml");
-
-    let mut request = client()
-        .get(&endpoint)
-        .timeout(Duration::from_secs(30))
-        .header("Cookie", format!("mac={}", mac.replace(':', "%3A")))
-        .header("X-User-Agent", "Model: MAG250; Link: WiFi");
+    let mut headers = vec![
+        (
+            "Cookie".to_string(),
+            format!("mac={}", mac.replace(':', "%3A")),
+        ),
+        (
+            "X-User-Agent".to_string(),
+            "Model: MAG250; Link: WiFi".to_string(),
+        ),
+    ];
     if let Some(token) = token.as_deref().filter(|t| !t.is_empty()) {
-        request = request.header("Authorization", format!("Bearer {token}"));
+        headers.push(("Authorization".to_string(), format!("Bearer {token}")));
     }
 
-    let response = request.send().await.map_err(|e| e.to_string())?;
+    let response = send_get(
+        &endpoint,
+        FetchOptions {
+            timeout: Duration::from_secs(30),
+            fresh: false,
+            headers,
+            allow_private: allow_private.unwrap_or(false),
+            allow_http: allow_http.unwrap_or(false),
+        },
+    )
+    .await?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("Portal returned {}", status.as_u16()));
     }
-    let body = response.text().await.map_err(|e| e.to_string())?;
-    serde_json::from_str(&body).map_err(|e| e.to_string())
+    let body = read_limited_text(response, MAX_RESPONSE_BYTES).await?;
+    serde_json::from_str(&body).map_err(|_| "Portal returned an invalid response.".to_string())
 }
 
 fn normalize_server(raw: &str) -> Result<String, String> {
@@ -142,11 +455,20 @@ fn normalize_server(raw: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn check_xtream(url: String, user: String, pass: String) -> Result<Value, String> {
+async fn check_xtream(
+    url: String,
+    user: String,
+    pass: String,
+    allow_private: Option<bool>,
+    allow_http: Option<bool>,
+) -> Result<Value, String> {
     let server = normalize_server(&url)?;
+    let allow_private = allow_private.unwrap_or(false);
+    let allow_http = allow_http.unwrap_or(false);
     if user.is_empty() || pass.is_empty() {
         return Err("Enter the username and password.".into());
     }
+    validate_fetch_url(&server, allow_private, allow_http)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -157,14 +479,17 @@ async fn check_xtream(url: String, user: String, pass: String) -> Result<Value, 
         encode_component(&pass)
     );
 
-    let response = client()
-        .get(&endpoint)
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|_| {
-            "Cannot reach the server. Check the URL and internet connection.".to_string()
-        })?;
+    let response = send_get(
+        &endpoint,
+        FetchOptions {
+            timeout: Duration::from_secs(20),
+            fresh: false,
+            headers: Vec::new(),
+            allow_private,
+            allow_http,
+        },
+    )
+    .await?;
     let status = response.status();
     if !status.is_success() {
         let code = status.as_u16();
@@ -176,9 +501,11 @@ async fn check_xtream(url: String, user: String, pass: String) -> Result<Value, 
         .into());
     }
 
-    let body = response.text().await.map_err(|_| {
-        "Cannot reach the server. Check the URL and internet connection.".to_string()
-    })?;
+    let body = read_limited_text(response, MAX_RESPONSE_BYTES)
+        .await
+        .map_err(|_| {
+            "Cannot reach the server. Check the URL and internet connection.".to_string()
+        })?;
     let data: Value = serde_json::from_str(&body)
         .map_err(|_| "This URL did not return an Xtream server response.".to_string())?;
     let user_info = data
@@ -609,23 +936,78 @@ fn parse_xmltv(xml: &str) -> Result<(Vec<XmlChannel>, Vec<XmlProgramme>), String
     Ok((channels, programmes))
 }
 
-static XML_CACHE: OnceLock<Mutex<HashMap<String, (Instant, String)>>> = OnceLock::new();
+#[derive(Default)]
+struct XmlCache {
+    entries: HashMap<String, (Instant, String)>,
+    total_bytes: usize,
+}
 
-fn cached_xml(url: &str) -> Option<String> {
-    let cache = XML_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let guard = cache.lock().ok()?;
-    let (stamp, body) = guard.get(url)?;
-    if stamp.elapsed() < Duration::from_secs(300) {
-        Some(body.clone())
-    } else {
-        None
+impl XmlCache {
+    fn get(&mut self, url: &str, now: Instant) -> Option<String> {
+        let expired = self
+            .entries
+            .get(url)
+            .is_some_and(|(stamp, _)| now.saturating_duration_since(*stamp) >= XML_CACHE_TTL);
+        if expired {
+            if let Some((_, body)) = self.entries.remove(url) {
+                self.total_bytes = self.total_bytes.saturating_sub(body.len());
+            }
+            return None;
+        }
+        self.entries.get(url).map(|(_, body)| body.clone())
+    }
+
+    fn insert(&mut self, url: &str, body: &str, now: Instant) {
+        if let Some((_, old)) = self.entries.remove(url) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.len());
+        }
+        let stale: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, (stamp, _))| now.saturating_duration_since(*stamp) >= XML_CACHE_TTL)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in stale {
+            if let Some((_, old)) = self.entries.remove(&key) {
+                self.total_bytes = self.total_bytes.saturating_sub(old.len());
+            }
+        }
+        if body.len() > XML_CACHE_MAX_BYTES {
+            return;
+        }
+        while self.entries.len() >= XML_CACHE_MAX_ENTRIES
+            || self.total_bytes.saturating_add(body.len()) > XML_CACHE_MAX_BYTES
+        {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (stamp, _))| *stamp)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            if let Some((_, old)) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(old.len());
+            }
+        }
+        self.entries
+            .insert(url.to_string(), (now, body.to_string()));
+        self.total_bytes = self.total_bytes.saturating_add(body.len());
     }
 }
 
+static XML_CACHE: OnceLock<Mutex<XmlCache>> = OnceLock::new();
+
+fn cached_xml(url: &str) -> Option<String> {
+    let cache = XML_CACHE.get_or_init(|| Mutex::new(XmlCache::default()));
+    let mut guard = cache.lock().ok()?;
+    guard.get(url, Instant::now())
+}
+
 fn store_xml(url: &str, body: &str) {
-    let cache = XML_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache = XML_CACHE.get_or_init(|| Mutex::new(XmlCache::default()));
     if let Ok(mut guard) = cache.lock() {
-        guard.insert(url.to_string(), (Instant::now(), body.to_string()));
+        guard.insert(url, body, Instant::now());
     }
 }
 
@@ -636,25 +1018,38 @@ async fn xmltv_programmes(
     channel: Option<String>,
     name: Option<String>,
     now: Option<f64>,
+    allow_private: Option<bool>,
+    allow_http: Option<bool>,
 ) -> Result<Value, String> {
+    let allow_private = allow_private.unwrap_or(false);
+    let allow_http = allow_http.unwrap_or(false);
     let source_url = url.filter(|u| !u.is_empty());
     let xml_text = if let Some(xml) = xml {
+        if xml.len() > MAX_XML_INPUT_BYTES {
+            return Err("XMLTV guide is too large.".into());
+        }
         xml
     } else if let Some(url) = source_url.as_deref() {
+        validate_fetch_url(url, allow_private, allow_http)?;
         if let Some(cached) = cached_xml(url) {
             cached
         } else {
-            let response = client()
-                .get(url)
-                .timeout(Duration::from_secs(60))
-                .send()
-                .await
-                .map_err(|e| e.to_string())?;
+            let response = send_get(
+                url,
+                FetchOptions {
+                    timeout: Duration::from_secs(60),
+                    fresh: false,
+                    headers: Vec::new(),
+                    allow_private,
+                    allow_http,
+                },
+            )
+            .await?;
             let status = response.status();
             if !status.is_success() {
                 return Err(format!("Server returned {}", status.as_u16()));
             }
-            let body = response.text().await.map_err(|e| e.to_string())?;
+            let body = read_limited_text(response, MAX_RESPONSE_BYTES).await?;
             store_xml(url, &body);
             body
         }
@@ -1247,19 +1642,59 @@ fn resolve_player(app: &tauri::AppHandle) -> Option<String> {
         .clone()
 }
 
-/// Launch arguments for the playback engine.
-fn engine_command(bin: &str, url: &str) -> Command {
+/// Launch arguments for the playback engine. Stream URLs and headers are sent
+/// over stdin after spawn so credentials never appear in the process list.
+fn engine_command(bin: &str) -> Command {
     let mut cmd = Command::new(bin);
     cmd.stdin(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::null());
+    cmd.env_remove("no_proxy");
+    cmd.env_remove("NO_PROXY");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    cmd.arg(url);
     cmd
+}
+
+fn apply_engine_policy(engine: &mut Command, policy: PlaybackPolicy) {
+    if policy.allow_local {
+        engine.arg("--allow-local");
+    }
+    if policy.allow_http {
+        engine.arg("--allow-http");
+    }
+}
+
+fn prime_engine_stdin(
+    child: &mut Child,
+    url: &str,
+    user_agent: Option<&str>,
+    referrer: Option<&str>,
+    muted: bool,
+) -> Result<(), String> {
+    let stdin = child
+        .stdin
+        .as_mut()
+        .ok_or_else(|| "playback engine stdin was not available".to_string())?;
+    let mut send = |command: Value| -> Result<(), String> {
+        serde_json::to_writer(&mut *stdin, &command).map_err(|error| error.to_string())?;
+        stdin.write_all(b"\n").map_err(|error| error.to_string())?;
+        stdin.flush().map_err(|error| error.to_string())
+    };
+    if let Some(ua) = user_agent.filter(|value| !value.is_empty()) {
+        send(json!({ "command": ["set_property", "user-agent", ua] }))?;
+    }
+    if let Some(referrer) = referrer.filter(|value| !value.is_empty()) {
+        send(json!({ "command": ["set_property", "referrer", referrer] }))?;
+    }
+    if muted {
+        send(json!({ "command": ["set_property", "mute", true] }))?;
+    }
+    send(json!({ "command": ["loadfile", url] }))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1349,15 +1784,10 @@ fn open_native_player(
     bounds: Option<PlayerBounds>,
     slot: Option<String>,
     muted: Option<bool>,
+    allow_local: Option<bool>,
+    allow_http: Option<bool>,
 ) -> Result<NativePlayerLaunch, String> {
-    let lower = url.to_ascii_lowercase();
-    if !(lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("rtsp://")
-        || lower.starts_with("rtsps://"))
-    {
-        return Err("Only http, https, rtsp, and rtsps streams are supported.".into());
-    }
+    let policy = validate_media_launch(&url, allow_local, allow_http)?;
 
     let want_embed = embedded.unwrap_or(false);
     let slot_key = slot.unwrap_or_else(|| "main".to_string());
@@ -1378,27 +1808,31 @@ fn open_native_player(
             });
             let surface = embedded_player::container(&app, &slot_key, &b)?;
             let id = surface.0 as usize;
-            let mut engine = engine_command(&bin, &url);
+            let mut engine = engine_command(&bin);
+            apply_engine_policy(&mut engine, policy);
             engine.stdout(std::process::Stdio::piped());
             engine.arg(format!("--wid=0x{id:x}"));
-            if start_muted {
-                engine.arg("--mute");
-            }
-            if let Some(ua) = user_agent.as_deref().filter(|s| !s.is_empty()) {
-                engine.arg(format!("--user-agent={ua}"));
-            }
-            if let Some(r) = referer.as_deref().filter(|s| !s.is_empty()) {
-                engine.arg(format!("--referrer={r}"));
-            }
             if let Some(t) = title.as_deref().filter(|s| !s.is_empty()) {
                 engine.arg(format!("--title=Rust Player — {t}"));
             }
-            let child = engine.spawn().map_err(|error| {
+            let mut child = engine.spawn().map_err(|error| {
                 embedded_player::stop_slot(&app, &slot_key);
                 format!(
                     "Could not start the playback engine in the embedded video surface: {error}"
                 )
             })?;
+            if let Err(error) = prime_engine_stdin(
+                &mut child,
+                &url,
+                user_agent.as_deref(),
+                referer.as_deref(),
+                start_muted,
+            ) {
+                let _ = child.kill();
+                let _ = child.wait();
+                embedded_player::stop_slot(&app, &slot_key);
+                return Err(format!("Could not initialize the playback engine: {error}"));
+            }
             embedded_player::start(app.clone(), slot_key.clone(), child, b);
             return Ok(NativePlayerLaunch {
                 mode: "engine-embedded".into(),
@@ -1407,19 +1841,25 @@ fn open_native_player(
             });
         }
         #[cfg(not(windows))]
-        let _ = (want_embed, bounds, start_muted);
+        let _ = (want_embed, bounds);
 
-        let mut engine = engine_command(&bin, &url);
-        if let Some(ua) = user_agent.as_deref().filter(|s| !s.is_empty()) {
-            engine.arg(format!("--user-agent={ua}"));
-        }
-        if let Some(r) = referer.as_deref().filter(|s| !s.is_empty()) {
-            engine.arg(format!("--referrer={r}"));
-        }
+        let mut engine = engine_command(&bin);
+        apply_engine_policy(&mut engine, policy);
         if let Some(t) = title.as_deref().filter(|s| !s.is_empty()) {
             engine.arg(format!("--title=Rust Player — {t}"));
         }
-        if let Ok(child) = engine.spawn() {
+        if let Ok(mut child) = engine.spawn() {
+            if let Err(error) = prime_engine_stdin(
+                &mut child,
+                &url,
+                user_agent.as_deref(),
+                referer.as_deref(),
+                start_muted,
+            ) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Could not initialize the playback engine: {error}"));
+            }
             track_native_mpv(app.clone(), slot_key.clone(), child);
             return Ok(NativePlayerLaunch {
                 mode: "engine-window".into(),
@@ -1448,15 +1888,10 @@ fn open_native_player(
     slot: Option<String>,
     muted: Option<bool>,
     is_live: Option<bool>,
+    allow_local: Option<bool>,
+    allow_http: Option<bool>,
 ) -> Result<NativePlayerLaunch, String> {
-    let lower = url.to_ascii_lowercase();
-    if !(lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("rtsp://")
-        || lower.starts_with("rtsps://"))
-    {
-        return Err("Only http, https, rtsp, and rtsps streams are supported.".into());
-    }
+    let policy = validate_media_launch(&url, allow_local, allow_http)?;
     let slot_key = slot.unwrap_or_else(|| "main".into());
     let request = json!({
         "url": url,
@@ -1467,7 +1902,9 @@ fn open_native_player(
         "isLive": is_live.unwrap_or(true),
         "embedded": embedded.unwrap_or(true),
         "bounds": bounds,
-        "slot": slot_key.clone()
+        "slot": slot_key.clone(),
+        "allowLocal": policy.allow_local,
+        "allowHttp": policy.allow_http
     });
     let response: Value = state
         .0
@@ -1495,6 +1932,8 @@ fn open_native_player(
     _embedded: Option<bool>,
     _slot: Option<String>,
     _muted: Option<bool>,
+    _allow_local: Option<bool>,
+    _allow_http: Option<bool>,
 ) -> Result<NativePlayerLaunch, String> {
     Err("Native mpv playback is not configured for iOS.".into())
 }
@@ -1636,6 +2075,7 @@ pub fn run() {
             set_native_player_muted,
             native_player_command,
             http_request,
+            image_request,
             stalker_request,
             check_xtream,
             parse_m3u,
@@ -1671,4 +2111,450 @@ pub fn run() {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let _ = (handle, event);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        allowed_image_mime, image_request, resolve_redirect_url, same_origin, send_get,
+        validate_fetch_url, validate_media_launch, FetchOptions, XmlCache, XML_CACHE_MAX_ENTRIES,
+        XML_CACHE_TTL,
+    };
+    use base64::Engine as _;
+    use std::io::{Read, Write};
+    use std::net::{IpAddr, TcpListener};
+    use std::time::Duration;
+
+    fn ip(value: &str) -> IpAddr {
+        value.parse().unwrap()
+    }
+
+    fn read_request_headers(stream: &mut std::net::TcpStream) -> String {
+        let mut request = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            if stream.read_exact(&mut byte).is_err() {
+                break;
+            }
+            request.push(byte[0]);
+            if request.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&request).into_owned()
+    }
+
+    #[test]
+    fn public_ip_classification_blocks_private_ranges() {
+        for value in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "0.0.0.0",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "240.0.0.1",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fc00::1",
+            "fd12::1",
+            "fe80::1",
+            "ff02::1",
+            "2001:db8::1",
+            "2001:2::1",
+            "3fff::1",
+            "2001::1",
+            "2001:20::1",
+            "2002::1",
+            "5f00::1",
+            "64:ff9b::1",
+            "4000::1",
+            "100::1",
+            "::ffff:127.0.0.1",
+            "::ffff:198.51.100.1",
+            "::ffff:203.0.113.1",
+        ] {
+            assert!(!super::is_public_ip(ip(value)), "{value}");
+        }
+        for value in [
+            "8.8.8.8",
+            "1.1.1.1",
+            "203.0.114.1",
+            "2001:4860:4860::8888",
+            "2606:4700:4700::1111",
+        ] {
+            assert!(super::is_public_ip(ip(value)), "{value}");
+        }
+    }
+
+    #[test]
+    fn url_validation_blocks_private_loopback_credentials_and_non_http() {
+        for url in [
+            "http://127.0.0.1:8080/player_api.php",
+            "http://localhost/guide.xml",
+            "http://10.0.0.2/live.m3u8",
+            "http://[::1]/guide.xml",
+            "https://[2001:2::1]/guide.xml",
+            "https://[3fff::1]/guide.xml",
+            "https://[2002::1]/guide.xml",
+            "https://[5f00::1]/guide.xml",
+            "https://[4000::1]/guide.xml",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://router.local/guide.xml",
+        ] {
+            assert!(validate_fetch_url(url, false, false).is_err(), "{url}");
+        }
+        let error = validate_fetch_url("http://127.0.0.1:8080", true, false)
+            .expect_err("plain HTTP must require explicit consent");
+        assert!(error.contains("unencrypted HTTP"), "{error}");
+        assert!(!error.contains("127.0.0.1"), "{error}");
+        assert!(validate_fetch_url("http://127.0.0.1:8080", true, true).is_ok());
+        assert!(validate_fetch_url("http://127.0.0.1:8080", false, true).is_err());
+        assert!(validate_fetch_url("https://8.8.8.8/guide.xml", false, false).is_ok());
+        assert!(validate_fetch_url("http://user:pass@example.com/", true, true).is_err());
+        assert!(validate_fetch_url("http://example.com/", false, false).is_err());
+        assert!(validate_fetch_url("http://example.com/", false, true).is_ok());
+        assert!(validate_fetch_url("file:///etc/passwd", true, true).is_err());
+        assert!(validate_fetch_url("ftp://example.com/", true, true).is_err());
+    }
+
+    #[test]
+    fn plain_http_fetch_without_consent_is_not_sent() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let result = tauri::async_runtime::block_on(send_get(
+            &format!("http://127.0.0.1:{port}/player_api.php"),
+            FetchOptions {
+                timeout: Duration::from_secs(3),
+                fresh: false,
+                headers: vec![("Authorization".into(), "Bearer dummy-test-value".into())],
+                allow_private: true,
+                allow_http: false,
+            },
+        ));
+        let error = result.expect_err("plain HTTP must be blocked without consent");
+        assert!(error.contains("unencrypted HTTP"), "{error}");
+        assert!(!error.contains("127.0.0.1"), "{error}");
+        assert!(!error.contains("dummy-test-value"), "{error}");
+        assert!(listener.accept().is_err(), "HTTP server was contacted");
+    }
+
+    #[test]
+    fn redirect_to_http_requires_consent_and_downgrade_is_cross_origin() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let origin = reqwest::Url::parse("https://example.com/start").unwrap();
+        let location = format!("http://127.0.0.1:{port}/capture");
+        let error = resolve_redirect_url(&origin, &location, true, false)
+            .expect_err("redirect to plain HTTP must require consent");
+        assert!(error.contains("unencrypted HTTP"), "{error}");
+        assert!(!error.contains("127.0.0.1"), "{error}");
+        assert!(listener.accept().is_err(), "redirect target was contacted");
+        let target = reqwest::Url::parse(&location).unwrap();
+        assert!(
+            !same_origin(&origin, &target),
+            "HTTPS-to-HTTP downgrade must be cross-origin so credentials are not forwarded"
+        );
+        assert!(resolve_redirect_url(&origin, &location, true, true).is_ok());
+    }
+
+    #[test]
+    fn media_launch_enforces_local_and_http_consent() {
+        assert!(
+            validate_media_launch("https://8.8.8.8/live/1.m3u8", Some(false), Some(false)).is_ok()
+        );
+        for url in [
+            "http://8.8.8.8/live/1.m3u8",
+            "https://127.0.0.1/live/1.m3u8",
+            "http://192.168.1.20/live/1.m3u8",
+            "https://[::ffff:7f00:1]/live/1.m3u8",
+            "https://[::ffff:127.0.0.1]/live/1.m3u8",
+            "https://198.51.100.1/live/1.m3u8",
+            "https://203.0.113.1/live/1.m3u8",
+            "https://[2001:db8::1]/live/1.m3u8",
+            "https://[2001:2::1]/live/1.m3u8",
+            "https://[3fff::1]/live/1.m3u8",
+            "https://[2002::1]/live/1.m3u8",
+            "https://[5f00::1]/live/1.m3u8",
+            "https://[4000::1]/live/1.m3u8",
+            "rtsp://10.0.0.5/live",
+            "rtsp://8.8.8.8/live",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                validate_media_launch(url, Some(false), Some(false)).is_err(),
+                "{url}"
+            );
+        }
+        assert!(
+            validate_media_launch("rtsp://8.8.8.8/live", Some(false), Some(true)).is_err(),
+            "HTTP consent alone must not permit unfiltered RTSP"
+        );
+        assert!(
+            validate_media_launch("http://8.8.8.8/live/1.m3u8", Some(false), Some(true)).is_ok()
+        );
+        assert!(
+            validate_media_launch("https://127.0.0.1/live/1.m3u8", Some(true), Some(false)).is_ok()
+        );
+        assert!(
+            validate_media_launch("http://127.0.0.1/live/1.m3u8", Some(true), Some(false)).is_err()
+        );
+        assert!(
+            validate_media_launch("rtsp://127.0.0.1/live", Some(true), Some(false)).is_ok(),
+            "local-network consent should preserve consented RTSP playback"
+        );
+    }
+
+    #[test]
+    fn redirects_are_revalidated_before_following() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            stream
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: file:///etc/passwd\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+        });
+        let result = tauri::async_runtime::block_on(send_get(
+            &format!("http://127.0.0.1:{port}/redirect"),
+            FetchOptions {
+                timeout: Duration::from_secs(3),
+                fresh: false,
+                headers: Vec::new(),
+                allow_private: true,
+                allow_http: true,
+            },
+        ));
+        let error = result.expect_err("redirect to file URL must be rejected");
+        assert!(error.contains("Only HTTP and HTTPS"), "{error}");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn cross_origin_redirect_does_not_forward_caller_headers() {
+        let destination = TcpListener::bind("127.0.0.1:0").unwrap();
+        let destination_port = destination.local_addr().unwrap().port();
+        let destination_server = std::thread::spawn(move || {
+            let (mut stream, _) = destination.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let request = read_request_headers(&mut stream);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            request
+        });
+
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin_port = origin.local_addr().unwrap().port();
+        let origin_server = std::thread::spawn(move || {
+            let (mut stream, _) = origin.accept().unwrap();
+            let _ = read_request_headers(&mut stream);
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{destination_port}/capture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+        });
+
+        let response = tauri::async_runtime::block_on(send_get(
+            &format!("http://127.0.0.1:{origin_port}/portal.php"),
+            FetchOptions {
+                timeout: Duration::from_secs(3),
+                fresh: false,
+                headers: vec![
+                    ("Cookie".into(), "mac=00:00:00:00:00:00".into()),
+                    ("Authorization".into(), "Bearer dummy-test-value".into()),
+                ],
+                allow_private: true,
+                allow_http: true,
+            },
+        ))
+        .unwrap();
+        assert!(response.status().is_success());
+
+        let forwarded_headers = destination_server.join().unwrap().to_ascii_lowercase();
+        origin_server.join().unwrap();
+        assert!(
+            !forwarded_headers.contains("cookie:"),
+            "{forwarded_headers}"
+        );
+        assert!(
+            !forwarded_headers.contains("authorization:"),
+            "{forwarded_headers}"
+        );
+    }
+
+    #[test]
+    fn same_origin_redirect_preserves_caller_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            let first_request = read_request_headers(&mut first);
+            first
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: /portal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+
+            let (mut second, _) = listener.accept().unwrap();
+            let second_request = read_request_headers(&mut second);
+            second
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            (first_request, second_request)
+        });
+
+        let response = tauri::async_runtime::block_on(send_get(
+            &format!("http://127.0.0.1:{port}/start"),
+            FetchOptions {
+                timeout: Duration::from_secs(3),
+                fresh: false,
+                headers: vec![
+                    ("Cookie".into(), "mac=00:00:00:00:00:00".into()),
+                    ("Authorization".into(), "Bearer dummy-test-value".into()),
+                ],
+                allow_private: true,
+                allow_http: true,
+            },
+        ))
+        .unwrap();
+        assert!(response.status().is_success());
+
+        let (first_request, second_request) = server.join().unwrap();
+        for request in [first_request, second_request] {
+            let headers = request.to_ascii_lowercase();
+            assert!(
+                headers.contains("cookie: mac=00:00:00:00:00:00"),
+                "{headers}"
+            );
+            assert!(
+                headers.contains("authorization: bearer dummy-test-value"),
+                "{headers}"
+            );
+        }
+    }
+
+    #[test]
+    fn image_mime_allowlist_rejects_active_content() {
+        assert_eq!(allowed_image_mime("image/png"), Some("image/png"));
+        assert_eq!(
+            allowed_image_mime("image/jpeg; charset=binary"),
+            Some("image/jpeg")
+        );
+        assert_eq!(allowed_image_mime("image/webp"), Some("image/webp"));
+        assert_eq!(allowed_image_mime("image/svg+xml"), None);
+        assert_eq!(allowed_image_mime("text/html"), None);
+        assert_eq!(allowed_image_mime(""), None);
+    }
+
+    #[test]
+    fn image_request_blocks_unconsented_targets_before_contact() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let url = format!("http://127.0.0.1:{port}/logo.png");
+
+        for (allow_private, allow_http) in [(true, false), (false, true)] {
+            let error = tauri::async_runtime::block_on(image_request(
+                url.clone(),
+                Some(3_000),
+                Some(allow_private),
+                Some(allow_http),
+            ))
+            .expect_err("unconsented image destination must be rejected");
+            assert!(
+                error.contains("unencrypted HTTP") || error.contains("local or private network"),
+                "{error}"
+            );
+            assert!(!error.contains("127.0.0.1"), "{error}");
+            assert!(listener.accept().is_err(), "image target was contacted");
+        }
+    }
+
+    #[test]
+    fn image_request_returns_consented_raster_and_rejects_non_image() {
+        for (content_type, expected_mime) in [("image/png", Some("image/png")), ("text/html", None)]
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let content_type = content_type.to_string();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = read_request_headers(&mut stream);
+                let body: &[u8] = b"\x89PNG\r\n\x1a\n";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+                stream.write_all(body).unwrap();
+            });
+            let result = tauri::async_runtime::block_on(image_request(
+                format!("http://127.0.0.1:{port}/logo"),
+                Some(3_000),
+                Some(true),
+                Some(true),
+            ));
+            server.join().unwrap();
+            match expected_mime {
+                Some(mime) => {
+                    let value = result.expect("consented raster image should be returned");
+                    assert_eq!(value["mime"], mime);
+                    let data = value["data"].as_str().expect("base64 image data");
+                    let decoded = base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .unwrap();
+                    assert_eq!(decoded, b"\x89PNG\r\n\x1a\n");
+                }
+                None => {
+                    let error = result.expect_err("HTML must not be returned as an image");
+                    assert!(error.contains("supported image"), "{error}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn xml_cache_is_bounded_and_expires_entries() {
+        let mut cache = XmlCache::default();
+        let base = std::time::Instant::now();
+        cache.insert("https://example.com/a.xml", "first", base);
+        assert_eq!(
+            cache.get("https://example.com/a.xml", base + Duration::from_secs(1)),
+            Some("first".into())
+        );
+        assert_eq!(
+            cache.get(
+                "https://example.com/a.xml",
+                base + XML_CACHE_TTL + Duration::from_secs(1)
+            ),
+            None
+        );
+        for index in 0..(XML_CACHE_MAX_ENTRIES + 4) {
+            cache.insert(
+                &format!("https://example.com/{index}.xml"),
+                "body",
+                base + Duration::from_secs(index as u64),
+            );
+        }
+        assert!(cache.entries.len() <= XML_CACHE_MAX_ENTRIES);
+        assert!(cache.total_bytes <= super::XML_CACHE_MAX_BYTES);
+    }
 }

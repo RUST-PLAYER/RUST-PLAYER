@@ -51,6 +51,8 @@ pub enum Property {
     Volume,
     Mute,
     Speed,
+    UserAgent,
+    Referrer,
     Duration,
     TimePos,
     PercentPos,
@@ -71,6 +73,8 @@ impl Property {
             "volume" => Property::Volume,
             "mute" => Property::Mute,
             "speed" => Property::Speed,
+            "user-agent" => Property::UserAgent,
+            "referrer" | "referer" => Property::Referrer,
             "duration" => Property::Duration,
             "time-pos" => Property::TimePos,
             "percent-pos" => Property::PercentPos,
@@ -173,5 +177,40 @@ impl Event {
                 format!("{{\"event\":\"end-file\",\"reason\":\"{reason}\"}}")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_line, Command, Property, PropertyValue};
+
+    #[test]
+    fn parses_stream_header_properties_sent_before_load() {
+        let ua = parse_line(r#"{"command":["set_property","user-agent","Custom UA"]}"#);
+        assert_eq!(
+            ua,
+            Some(Command::SetProperty {
+                name: Property::UserAgent,
+                value: PropertyValue::Str("Custom UA".into()),
+            })
+        );
+        let referrer = parse_line(r#"{"command":["set_property","referrer","https://ref.test/"]}"#);
+        assert_eq!(
+            referrer,
+            Some(Command::SetProperty {
+                name: Property::Referrer,
+                value: PropertyValue::Str("https://ref.test/".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn parses_loadfile_url_from_ipc_line() {
+        assert_eq!(
+            parse_line(r#"{"command":["loadfile","https://provider/live/1.m3u8"]}"#),
+            Some(Command::LoadFile {
+                url: "https://provider/live/1.m3u8".into(),
+            })
+        );
     }
 }

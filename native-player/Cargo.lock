@@ -2337,6 +2337,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
+name = "playback-policy"
+version = "0.1.0"
+dependencies = [
+ "url",
+]
+
+[[package]]
 name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2530,6 +2537,7 @@ dependencies = [
  "glow 0.14.2",
  "jni 0.21.1",
  "libloading",
+ "playback-policy",
  "serde",
  "serde_json",
  "winit",

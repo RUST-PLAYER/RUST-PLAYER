@@ -1,0 +1,8 @@
+[package]
+name = "playback-policy"
+version = "0.1.0"
+edition = "2021"
+description = "Shared local-network, cleartext-HTTP, and egress policy for Rust Player"
+
+[dependencies]
+url = "2"

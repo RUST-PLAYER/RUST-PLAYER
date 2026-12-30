@@ -11,8 +11,12 @@ set -euo pipefail
 exec 3>&1
 exec 1>&2
 
-FFMPEG_TAG="n9.1"
+FFMPEG_COMMIT="74e4393595cf2b5857f0da925c4e0dd74ea306e5"
 jobs="${MPV_BUILD_JOBS:-4}"
+if [[ ! "$FFMPEG_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "FFMPEG_COMMIT must be a full 40-character commit SHA." >&2
+  exit 1
+fi
 
 build_root="${BUILD_ROOT:-$PWD/.ffmpeg-build}"
 prefix="$build_root/ffmpeg-install"
@@ -22,12 +26,20 @@ mkdir -p "$prefix" "$build_root"
 
 if [[ ! -f "$prefix/lib/libavcodec.a" ]]; then
   if [[ ! -d "$src/.git" ]]; then
-    git clone --depth 1 --branch "$FFMPEG_TAG" \
-      https://github.com/FFmpeg/FFmpeg.git "$src"
+    mkdir -p "$src"
+    git -C "$src" init -q
+    git -C "$src" remote add origin https://github.com/FFmpeg/FFmpeg.git
+    git -C "$src" fetch --depth 1 origin "$FFMPEG_COMMIT"
+    git -C "$src" checkout -q FETCH_HEAD
   fi
 
   (
     cd "$src"
+    actual_commit="$(git rev-parse HEAD)"
+    if [[ "$actual_commit" != "$FFMPEG_COMMIT" ]]; then
+      echo "FFmpeg checkout mismatch: expected $FFMPEG_COMMIT, got $actual_commit" >&2
+      exit 1
+    fi
     ./configure \
       --prefix="$prefix" \
       --enable-static \

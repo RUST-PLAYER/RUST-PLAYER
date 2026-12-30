@@ -150,6 +150,7 @@ pub fn open_source(
     opts: &StreamOptions,
     closed: &Arc<AtomicBool>,
 ) -> Result<Box<dyn crate::Source>, String> {
+    playback_policy::validate_media_url(url, opts.policy)?;
     let mut plan = RotationPlan::new(url);
     let attempt_timeout = if opts.network_timeout.is_zero() {
         MAX_PROBE_TIMEOUT
@@ -313,7 +314,11 @@ impl crate::Source for RotatingSource {
 
 #[cfg(test)]
 mod tests {
-    use super::{backoff_for_failure, format_candidates, RotationPlan, RECONNECT_ATTEMPTS};
+    use super::{
+        backoff_for_failure, format_candidates, open_source, RotationPlan, RECONNECT_ATTEMPTS,
+    };
+    use crate::StreamOptions;
+    use std::sync::{atomic::AtomicBool, Arc};
     use std::time::Duration;
 
     #[test]
@@ -371,6 +376,34 @@ mod tests {
         assert_eq!(
             format_candidates("https://provider/live/123.avi?token=x"),
             vec!["https://provider/live/123.avi?token=x"]
+        );
+    }
+
+    #[test]
+    fn open_source_enforces_media_policy_before_opening_backend() {
+        let closed = Arc::new(AtomicBool::new(false));
+        let strict = StreamOptions::default();
+        for url in [
+            "http://8.8.8.8/live/1.m3u8",
+            "https://127.0.0.1/live/1.m3u8",
+            "https://[::ffff:7f00:1]/live/1.m3u8",
+            "rtsp://192.168.1.20/live",
+        ] {
+            assert!(open_source(url, &strict, &closed).is_err(), "{url}");
+        }
+        let mut local = StreamOptions::default();
+        local.policy.allow_local = true;
+        let mut http = StreamOptions::default();
+        http.policy.allow_http = true;
+        assert!(open_source("http://127.0.0.1/live/1.m3u8", &local, &closed).is_err());
+        assert!(open_source("https://127.0.0.1/live/1.m3u8", &http, &closed).is_err());
+        assert!(open_source("http://8.8.8.8/live/1.m3u8", &local, &closed).is_err());
+        assert!(
+            playback_policy::validate_media_url("https://127.0.0.1/live/1.m3u8", local.policy)
+                .is_ok()
+        );
+        assert!(
+            playback_policy::validate_media_url("http://8.8.8.8/live/1.m3u8", http.policy).is_ok()
         );
     }
 }

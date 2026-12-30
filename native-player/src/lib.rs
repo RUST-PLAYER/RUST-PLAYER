@@ -6,6 +6,7 @@ pub mod player;
 #[cfg(target_os = "android")]
 #[no_mangle]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    playback_policy::clear_proxy_environment();
     use jni::{
         objects::{GlobalRef, JObject, JString, JValue},
         JavaVM,
@@ -113,6 +114,8 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
                             .unwrap_or_default(),
                         muted: bool_extra(&mut env, &intent, "rust_player.muted"),
                         is_live: bool_extra(&mut env, &intent, "rust_player.is_live"),
+                        allow_local: bool_extra(&mut env, &intent, "rust_player.allow_local"),
+                        allow_http: bool_extra(&mut env, &intent, "rust_player.allow_http"),
                     }
                 });
                 drop(intent);

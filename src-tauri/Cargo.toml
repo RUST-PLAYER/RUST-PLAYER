@@ -20,6 +20,7 @@ regex = "1"
 quick-xml = "0.37"
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+playback-policy = { path = "../playback-policy" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }

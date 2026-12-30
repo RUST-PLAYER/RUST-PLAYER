@@ -1,0 +1,112 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.join(__dirname, '..');
+const workflow = fs.readFileSync(path.join(root, '.github/workflows/tauri-release.yml'), 'utf8');
+const notices = fs.readFileSync(path.join(root, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+const ffmpegBuildScript = fs.readFileSync(path.join(root, 'scripts/build-ffmpeg.sh'), 'utf8');
+
+function windowsEnvironment() {
+  const lines = workflow.split(/\r?\n/);
+  const jobStart = lines.findIndex((line) => line === '  windows:');
+  assert.ok(jobStart >= 0, 'windows job not found');
+  const envStart = lines.findIndex((line, index) => index > jobStart && line === '    env:');
+  assert.ok(envStart >= 0, 'windows job env block not found');
+  const env = {};
+  for (let index = envStart + 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (/^ {4}\S/.test(line)) break;
+    const match = line.match(/^ {6}([A-Z0-9_]+):\s*(\S.*?)\s*$/);
+    if (match) env[match[1]] = match[2];
+  }
+  return env;
+}
+
+test('Windows FFmpeg release inputs are immutable and checksummed', () => {
+  const env = windowsEnvironment();
+  for (const key of [
+    'FFMPEG_RELEASE_TAG',
+    'FFMPEG_COMMIT',
+    'FFMPEG_BUILDS_COMMIT',
+    'FFMPEG_ARCHIVE_URL',
+    'FFMPEG_ARCHIVE_SHA256',
+    'FFMPEG_SOURCE_URL',
+    'FFMPEG_SOURCE_SHA256',
+    'FFMPEG_BUILDS_SOURCE_URL',
+    'FFMPEG_BUILDS_SOURCE_SHA256'
+  ]) {
+    assert.ok(env[key], `missing windows env value: ${key}`);
+  }
+
+  assert.match(env.FFMPEG_RELEASE_TAG, /^autobuild-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}$/);
+  const releaseDate = env.FFMPEG_RELEASE_TAG.match(/^autobuild-(\d{4}-\d{2}-\d{2})-/)?.[1];
+  assert.ok(releaseDate, 'release tag must include a date');
+  assert.ok(
+    releaseDate <= '2026-11-27',
+    `Windows FFmpeg release ${releaseDate} must not postdate the 2026-11-27 audit cutoff`
+  );
+  assert.match(env.FFMPEG_COMMIT, /^[0-9a-f]{40}$/);
+  assert.match(env.FFMPEG_BUILDS_COMMIT, /^[0-9a-f]{40}$/);
+  assert.match(env.FFMPEG_ARCHIVE_SHA256, /^[0-9A-Fa-f]{64}$/);
+  assert.match(env.FFMPEG_SOURCE_SHA256, /^[0-9A-Fa-f]{64}$/);
+  assert.match(env.FFMPEG_BUILDS_SOURCE_SHA256, /^[0-9A-Fa-f]{64}$/);
+
+  const expectedArchiveUrl =
+    `https://github.com/BtbN/FFmpeg-Builds/releases/download/${env.FFMPEG_RELEASE_TAG}/` +
+    `ffmpeg-n9.0.2-39-g${env.FFMPEG_COMMIT.slice(0, 10)}-win64-lgpl-shared-9.0.zip`;
+  assert.equal(env.FFMPEG_ARCHIVE_URL, expectedArchiveUrl);
+  assert.equal(
+    env.FFMPEG_SOURCE_URL,
+    `https://github.com/FFmpeg/FFmpeg/archive/${env.FFMPEG_COMMIT}.tar.gz`
+  );
+  assert.equal(
+    env.FFMPEG_BUILDS_SOURCE_URL,
+    `https://github.com/BtbN/FFmpeg-Builds/archive/${env.FFMPEG_BUILDS_COMMIT}.tar.gz`
+  );
+
+  assert.doesNotMatch(env.FFMPEG_ARCHIVE_URL, /\/latest\//i);
+  assert.doesNotMatch(
+    workflow,
+    /https:\/\/[^\s"'`]+(?:releases\/download\/latest|archive\/refs\/(?:heads|tags))/i
+  );
+  assert.match(workflow, /FFmpeg archive URL must use an immutable dated autobuild release/);
+  assert.match(workflow, /Refusing mutable latest FFmpeg archive URL/);
+  assert.match(workflow, /FFmpeg archive SHA-256 is missing or invalid/);
+  assert.match(workflow, /FFmpeg source archive SHA-256 mismatch/);
+  assert.match(workflow, /FFmpeg-Builds source archive SHA-256 mismatch/);
+
+  const ffmpegSourceName = `ffmpeg-source-${env.FFMPEG_COMMIT.slice(0, 10)}.tar.gz`;
+  const buildsSourceName = `ffmpeg-builds-${env.FFMPEG_BUILDS_COMMIT.slice(0, 8)}.tar.gz`;
+  assert.ok(workflow.includes(ffmpegSourceName));
+  assert.ok(workflow.includes(buildsSourceName));
+
+  assert.ok(notices.includes(env.FFMPEG_RELEASE_TAG));
+  assert.ok(notices.includes(env.FFMPEG_COMMIT));
+  assert.ok(notices.includes(env.FFMPEG_BUILDS_COMMIT));
+  assert.ok(notices.includes(ffmpegSourceName));
+  assert.ok(notices.includes(buildsSourceName));
+  const noticesLower = notices.toLowerCase();
+  assert.ok(noticesLower.includes(env.FFMPEG_ARCHIVE_SHA256.toLowerCase()));
+  assert.ok(noticesLower.includes(env.FFMPEG_SOURCE_SHA256.toLowerCase()));
+  assert.ok(noticesLower.includes(env.FFMPEG_BUILDS_SOURCE_SHA256.toLowerCase()));
+  assert.ok(notices.includes(expectedArchiveUrl.split('/').pop()));
+});
+
+test('macOS/Linux FFmpeg source is pinned to a full commit and verified', () => {
+  const match = ffmpegBuildScript.match(/FFMPEG_COMMIT="([0-9a-f]{40})"/);
+  assert.ok(match, 'build-ffmpeg.sh must declare a full commit SHA');
+  const commit = match[1];
+
+  assert.doesNotMatch(ffmpegBuildScript, /FFMPEG_TAG|--branch/);
+  assert.match(ffmpegBuildScript, /fetch --depth 1 origin "\$FFMPEG_COMMIT"/);
+  assert.match(ffmpegBuildScript, /actual_commit="\$\(git rev-parse HEAD\)"/);
+  assert.match(ffmpegBuildScript, /if \[\[ "\$actual_commit" != "\$FFMPEG_COMMIT" \]\]/);
+  assert.match(ffmpegBuildScript, /FFmpeg checkout mismatch/);
+
+  assert.ok(notices.includes(commit));
+  assert.ok(notices.includes(`https://github.com/FFmpeg/FFmpeg/tree/${commit}`));
+  assert.ok(notices.includes('tag `n9.1`'));
+  assert.doesNotMatch(notices, /FFmpeg\/FFmpeg\/tree\/n9\.1/);
+});

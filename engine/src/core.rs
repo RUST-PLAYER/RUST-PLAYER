@@ -656,6 +656,12 @@ impl Player {
                     (crate::proto::Property::Mute, PropertyValue::Number(n)) => {
                         self.set_muted(n != 0.0);
                     }
+                    (crate::proto::Property::UserAgent, PropertyValue::Str(value)) => {
+                        self.opts.user_agent = (!value.is_empty()).then_some(value);
+                    }
+                    (crate::proto::Property::Referrer, PropertyValue::Str(value)) => {
+                        self.opts.referer = (!value.is_empty()).then_some(value);
+                    }
                     (other, _) => {
                         tracing::warn!("unhandled set_property: {other:?}");
                     }

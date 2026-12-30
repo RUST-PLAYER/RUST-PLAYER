@@ -236,10 +236,15 @@ body.native-mpv #quick-actions{display:flex!important}
 <label for="f-name">Playlist name</label><input id="f-name" placeholder="My IPTV">
 <div id="f-group-url"><label id="f-url-label" for="f-url">Server URL</label><input id="f-url" placeholder="http://example.com:8080"></div>
 <div id="f-group-xtream"><label for="f-user">Username</label><input id="f-user" autocomplete="off">
-<label for="f-pass">Password</label><input id="f-pass" type="password" autocomplete="off"></div>
+<label for="f-pass">Password</label><input id="f-pass" type="password" autocomplete="off">
+<label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input id="f-save-pass" type="checkbox"> Remember password on this device</label>
+<p style="font-size:12px;opacity:.75;margin:4px 0 0">To save a password, open a playlist in “Edit playlist” (or add one), enter the password, tick “Remember password on this device”, then click “Save changes” (or “Save and connect” when adding). Passwords are stored unencrypted in the local app profile. Leave the box unticked to enter it again after restarting.</p></div>
 <div id="f-group-m3u" hidden><label for="f-file">Or import local M3U file</label><input id="f-file" type="file" accept=".m3u,.m3u8,text/plain,audio/x-mpegurl">
 <label for="f-guide">XMLTV guide URL (optional)</label><input id="f-guide" type="url" placeholder="https://example.com/guide.xml"></div>
 <div id="f-group-stalker" hidden><label for="f-mac">MAC address</label><input id="f-mac" placeholder="00:1A:79:XX:XX:XX" autocomplete="off"></div>
+<div id="f-http-wrap"><p style="font-size:12px;color:var(--bad);margin:8px 0 4px">Playlists or individual streams may use unencrypted HTTP. Your login details and streams can be read or changed on the network. Use HTTPS if your provider supports it.</p>
+<label style="display:flex;align-items:center;gap:8px"><input id="f-http-ok" type="checkbox"> I understand and want to use unencrypted HTTP, including stream URLs</label></div>
+<div id="f-local-wrap"><label style="display:flex;align-items:center;gap:8px;margin-top:8px"><input id="f-local" type="checkbox"> Allow local/private network access (for servers or streams on your LAN)</label></div>
 <div id="err"></div><div class="row"><button id="cancel">Cancel</button><button class="pri" id="go">Save and connect</button></div></div></div>
 <script src="guide.js"></script>
 <script src="playlist-check.js"></script>
@@ -249,6 +254,27 @@ body.native-mpv #quick-actions{display:flex!important}
 const $=s=>document.querySelector(s), v=$('#v');
 const tauriCore=()=>globalThis.__TAURI__?.core?.invoke;
 const store={get:()=>JSON.parse(localStorage.getItem('pulse_accts')||'[]'),set:a=>localStorage.setItem('pulse_accts',JSON.stringify(a))};
+let legacyPasswordsRemoved=0;
+(function migrateSavedPasswords(){
+ try{
+  const l=store.get();let changed=false;
+  for(const x of l){if(x&&x.pass&&x.savePassword!==true){delete x.pass;changed=true;legacyPasswordsRemoved++}}
+  if(changed)store.set(l);
+ }catch{}
+})();
+function accountNetworkUrls(x){
+ const urls=[];
+ if(x?.url&&!/^local:\/\//i.test(String(x.url)))urls.push(String(x.url));
+ if(x?.guideUrl)urls.push(String(x.guideUrl));
+ return urls;
+}
+function accountNeedsLocal(x){return accountNetworkUrls(x).some(u=>PulseFormats.isLocalAddress(u))}
+function accountNeedsHttp(x){return accountNetworkUrls(x).some(u=>PulseFormats.usesInsecureHttp(u))}
+function accountPolicyError(x){
+ if(accountNeedsLocal(x)&&x.allowLocal!==true)return 'This playlist uses a local/private network address. Edit the playlist and enable local network access to continue.';
+ if(accountNeedsHttp(x)&&x.allowHttp!==true)return 'This playlist uses unencrypted HTTP. Edit the playlist and confirm the HTTP warning to continue.';
+ return '';
+}
 let A=null,base='',tab='live',cache={},cat='all',query='',items=[],shown=0,exp='';
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const b64=s=>{try{return decodeURIComponent(escape(atob(s)))}catch{return s||''}};
@@ -265,6 +291,15 @@ function paintHealth(){
 function acctKey(x){return (x?.type||'xtream')+'|'+(x?.url||'')+'|'+(x?.user||x?.mac||'')}
 function acctType(x){return x?.type||'xtream'}
 let importedM3U='';
+function formNetworkUrls(){
+ const type=$('#f-type').value,raw=$('#f-url').value.trim(),guide=$('#f-guide').value.trim();
+ const urls=[];
+ const editingLocalFile=editingIndex!=null&&acctType(store.get()[editingIndex])==='m3u-file';
+ const skipUrl=(type==='m3u'&&(importedM3U||editingLocalFile))||(type==='m3u'&&$('#f-file').files?.length>0);
+ if(!skipUrl&&raw)urls.push(raw);
+ if(guide)urls.push(guide);
+ return urls;
+}
 function syncFormFields(){
  const t=$('#f-type').value;
  $('#f-group-xtream').hidden=t!=='xtream';
@@ -283,28 +318,38 @@ $('#f-file').onchange=e=>{
  reader.readAsText(f);
 };
 function renderSaved(){const a=store.get();
- $('#pgrid').innerHTML=a.map((x,i)=>{const t=acctType(x);const sub=t==='m3u-file'?'Local M3U file':t==='stalker'?esc(x.url)+' · '+esc(x.mac):esc(x.url);const tag=t==='xtream'?'':` · ${t==='stalker'?'Stalker':'M3U'}`;return `<div class="pc" data-u="${i}" tabindex="0"><div class="pc-actions"><button type="button" data-edit="${i}" title="Edit playlist" aria-label="Edit playlist"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button><button type="button" class="rm" data-d="${i}" title="Remove playlist" aria-label="Remove playlist">&times;</button></div><b>${esc(x.name||x.url)}${tag}</b><span class="h">${sub}</span><span class="health" data-health="${i}"></span>${A&&acctKey(A)===acctKey(x)?'<span class="badge">Connected</span>':''}</div>`}).join('')+'<div class="pc add" id="addp" tabindex="0"><b>+</b>Add playlist</div>';paintHealth();}
+ $('#pgrid').innerHTML=a.map((x,i)=>{const t=acctType(x);const sub=t==='m3u-file'?'Local M3U file':t==='stalker'?esc(x.url)+' · '+esc(x.mac):esc(x.url)+(t==='xtream'&&!x.pass?' · Password not saved. Open this playlist in “Edit playlist”, enter the password, tick “Remember password on this device”, then click “Save changes” to store it.':'');const tag=t==='xtream'?'':` · ${t==='stalker'?'Stalker':'M3U'}`;return `<div class="pc" data-u="${i}" tabindex="0"><div class="pc-actions"><button type="button" data-edit="${i}" title="Edit playlist" aria-label="Edit playlist"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button><button type="button" class="rm" data-d="${i}" title="Remove playlist" aria-label="Remove playlist">&times;</button></div><b>${esc(x.name||x.url)}${tag}</b><span class="h">${sub}</span><span class="health" data-health="${i}"></span>${A&&acctKey(A)===acctKey(x)?'<span class="badge">Connected</span>':''}</div>`}).join('')+'<div class="pc add" id="addp" tabindex="0"><b>+</b>Add playlist</div>';paintHealth();}
 function playlistForm(index=null){
  editingIndex=index;importedM3U='';$('#f-file').value='';
  const x=index==null?{}:store.get()[index];if(!x)return;
  $('#playlist-form-title').textContent=index==null?'Add playlist':'Edit playlist';
  $('#go').textContent=index==null?'Save and connect':'Save changes';
  const t=acctType(x)==='m3u-file'?'m3u':acctType(x);
- $('#f-type').value=t;syncFormFields();
+ $('#f-type').value=t;
  for(const key of ['name','url','user','pass','guide','mac']){const el=$('#f-'+key);if(el)el.value=x[key==='guide'?'guideUrl':key]||'';}
  if(acctType(x)==='m3u-file')$('#f-url').value='';
+ $('#f-save-pass').checked=Boolean(x.savePassword&&x.pass);
+ $('#f-local').checked=Boolean(x.allowLocal);
+ $('#f-http-ok').checked=Boolean(x.allowHttp);
+ syncFormFields();
  $('#err').textContent='';$('#modal').classList.remove('hide');$('#f-name').focus();
 }
 function closePlaylistForm(){
  editingIndex=null;importedM3U='';$('#f-file').value='';$('#modal').classList.add('hide');$('#err').textContent='';
  for(const key of ['name','url','user','pass','guide','mac']){const el=$('#f-'+key);if(el)el.value='';}
+ $('#f-save-pass').checked=$('#f-local').checked=$('#f-http-ok').checked=false;
 }
 $('#pgrid').onclick=e=>{
  const edit=e.target.closest('[data-edit]'),remove=e.target.closest('[data-d]');
  if(edit){e.stopPropagation();playlistForm(Number(edit.dataset.edit));return}
  if(remove){e.stopPropagation();const l=store.get();l.splice(Number(remove.dataset.d),1);store.set(l);checkSaved();return}
  if(e.target.closest('#addp')){playlistForm();return}
- const c=e.target.closest('.pc[data-u]');if(c)connect(store.get()[c.dataset.u])
+ const c=e.target.closest('.pc[data-u]');
+ if(c){
+  const idx=Number(c.dataset.u),item=store.get()[idx];
+  if(item&&acctType(item)==='xtream'&&!item.pass){playlistForm(idx);$('#err').textContent='Open “Edit playlist”, enter the password, tick “Remember password on this device”, then click “Save changes” to save it on this device.';return}
+  connect(item);
+ }
 };
 $('#pgrid').addEventListener('keydown',e=>{
  if((e.key==='Enter'||e.key===' ')&&e.target.matches('.pc')){e.preventDefault();e.target.click()}
@@ -315,25 +360,33 @@ $('#go').onclick=()=>{
  const name=$('#f-name').value.trim();
  const rawUrl=$('#f-url').value.trim().replace(/\/+$/,'');
  const guideUrl=$('#f-guide').value.trim();
+ const savePassword=$('#f-save-pass').checked;
+ const allowLocal=$('#f-local').checked;
+ const allowHttp=$('#f-http-ok').checked;
+ if(guideUrl&&!/^https?:\/\//i.test(guideUrl)){$('#err').textContent='Enter a valid HTTP or HTTPS XMLTV guide URL.';return}
+ const urls=formNetworkUrls();
+ if(urls.some(u=>PulseFormats.isLocalAddress(u))&&!allowLocal){$('#err').textContent='Tick “Allow local/private network access” to use a local or LAN address.';return}
+ if(urls.some(u=>PulseFormats.usesInsecureHttp(u))&&!allowHttp){$('#err').textContent='Tick the unencrypted HTTP confirmation to continue with an HTTP connection.';return}
  let data;
  if(formType==='m3u'){
   if(importedM3U){
-   data={type:'m3u-file',name:name||'Local M3U',url:'local://'+Date.now(),m3uContent:importedM3U,guideUrl};
+   data={type:'m3u-file',name:name||'Local M3U',url:'local://'+Date.now(),m3uContent:importedM3U,guideUrl,allowLocal,allowHttp};
   }else if(editingIndex!=null&&store.get()[editingIndex]?.type==='m3u-file'&&!rawUrl){
    const old=store.get()[editingIndex];
-   data={...old,name:name||old.name,guideUrl};
+   data={...old,name:name||old.name,guideUrl,allowLocal,allowHttp};
   }else{
    if(!rawUrl){$('#err').textContent='Enter an M3U/M3U8 URL or import a local file.';return}
-   data={type:'m3u',name:name||rawUrl,url:rawUrl,guideUrl};
+   try{const u=new URL(rawUrl);if(!['http:','https:'].includes(u.protocol)||u.username||u.password)throw new Error()}catch{$('#err').textContent='Enter a valid HTTP or HTTPS M3U URL.';return}
+   data={type:'m3u',name:name||rawUrl,url:rawUrl,guideUrl,allowLocal,allowHttp};
   }
  }else if(formType==='stalker'){
   try{
    const url=PulseFormats.normalizePortalUrl(rawUrl);
    const mac=PulseFormats.validateMac($('#f-mac').value);
-   data={type:'stalker',name:name||url,url,mac,guideUrl};
+   data={type:'stalker',name:name||url,url,mac,guideUrl,allowLocal,allowHttp};
   }catch(err){$('#err').textContent=err.message;return}
  }else{
-  data={type:'xtream',name,url:rawUrl,user:$('#f-user').value.trim(),pass:$('#f-pass').value};
+  data={type:'xtream',name,url:rawUrl,user:$('#f-user').value.trim(),pass:$('#f-pass').value,savePassword,allowLocal,allowHttp};
  }
  if(editingIndex==null)return connect({...data,save:true});
  const l=store.get(),old=l[editingIndex];if(!old){closePlaylistForm();return}
@@ -341,44 +394,225 @@ $('#go').onclick=()=>{
   if(!data.url||!data.user||!data.pass){$('#err').textContent='Enter the server URL, username and password.';return}
   if(!/^https?:\/\//i.test(data.url))data.url='http://'+data.url;
   try{const u=new URL(data.url);if(!u.hostname||u.username||u.password)throw new Error()}catch{$('#err').textContent='Enter a valid server URL.';return}
- }else if(data.type==='m3u'){
-  try{const u=new URL(data.url);if(!['http:','https:'].includes(u.protocol))throw new Error()}catch{$('#err').textContent='Enter a valid HTTP or HTTPS M3U URL.';return}
  }
  if(l.some((x,i)=>i!==editingIndex&&acctKey(x)===acctKey(data))){$('#err').textContent='A playlist with these details already exists.';return}
- try{l[editingIndex]={...old,...data,name:data.name||data.url};store.set(l)}catch{$('#err').textContent='This playlist is too large to save locally.';return}
+ const enteredPass=data.pass;
+ if(data.guideUrl!==old.guideUrl)data.guideFromPlaylist=false;
+ const stored={...old,...data,name:data.name||data.url};
+ if(stored.type==='xtream'&&!stored.savePassword)delete stored.pass;
+ try{l[editingIndex]=stored;store.set(l)}catch{$('#err').textContent='This playlist is too large to save locally.';return}
  if(A&&acctKey(A)===acctKey(old)){
-  if(old.url!==data.url||old.user!==data.user||old.pass!==data.pass||old.mac!==data.mac||old.type!==data.type||old.m3uContent!==data.m3uContent){A=null;base='';cache={};xmlCache.clear();unl=false;show('pl')}
-  else{A.name=l[editingIndex].name;A.guideUrl=l[editingIndex].guideUrl;$('#hname').textContent=A.name}
+  if(old.url!==data.url||old.user!==data.user||old.pass!==enteredPass||old.mac!==data.mac||old.type!==data.type||old.m3uContent!==data.m3uContent){A=null;base='';cache={};xmlCache.clear();unl=false;show('pl')}
+  else{A.name=stored.name;A.guideUrl=stored.guideUrl;A.allowLocal=stored.allowLocal;A.allowHttp=stored.allowHttp;if(stored.pass)A.pass=stored.pass;$('#hname').textContent=A.name}
  }
  closePlaylistForm();checkSaved();
 };
-async function request(url, type='json', fresh=false){
+async function request(url, type='json', fresh=false, allowPrivate=false, allowHttp=false){
+ fallbackValidatedUrl(url,allowPrivate,allowHttp);
  const catalog=/[?&]action=get_(live_(categories|streams)|vod_(categories|streams)|series_categories|series)(?:&|$)/.test(url);
  const timeout=type==='text'?60000:catalog?120000:20000;
  const invoke=tauriCore();
- if(invoke)return invoke('http_request',{url,responseType:type,timeoutMs:timeout,fresh});
+ if(invoke)return invoke('http_request',{url,responseType:type,timeoutMs:timeout,fresh,allowPrivate:Boolean(allowPrivate),allowHttp:Boolean(allowHttp)});
  const http=window.Capacitor?.isNativePlatform?.() && window.Capacitor?.Plugins?.CapacitorHttp;
- if(http){const r=await http.get({url, responseType:type, connectTimeout:15000, readTimeout:timeout,...(fresh?{headers:{'Cache-Control':'no-cache, no-store','Pragma':'no-cache'}}:{})});
-  if(r.status<200||r.status>=300)throw new Error('Server returned '+r.status);
-  return type==='json'&&typeof r.data==='string'?JSON.parse(r.data):r.data}
- const r=await fetch(url,{...(fresh?{cache:'no-store'}:{}),signal:AbortSignal.timeout(timeout)});
- if(!r.ok)throw new Error('Server returned '+r.status);return type==='text'?r.text():r.json()
+ if(http)return fallbackCapacitorRequest(http,url,{headers:{},fresh,timeout,responseType:type,allowPrivate,allowHttp});
+ const r=await fallbackBrowserFetch(url,{headers:{},fresh,timeout,allowPrivate,allowHttp});
+ if(!r.ok){await fallbackCancelBody(r);throw new Error('Server returned '+r.status);}
+ return type==='text'?fallbackReadLimitedText(r,MAX_RESPONSE_BYTES):fallbackReadLimitedJson(r,MAX_RESPONSE_BYTES);
 }
-async function api(action,extra=''){return request(`${base}/player_api.php?username=${encodeURIComponent(A.user)}&password=${encodeURIComponent(A.pass)}${action?'&action='+action:''}${extra}`)}
+async function api(action,extra=''){return request(`${base}/player_api.php?username=${encodeURIComponent(A.user)}&password=${encodeURIComponent(A.pass)}${action?'&action='+action:''}${extra}`,'json',false,Boolean(A?.allowLocal),Boolean(A?.allowHttp))}
 function mediaUrl(kind,id,ext){return `${base}/${kind}/${encodeURIComponent(A.user)}/${encodeURIComponent(A.pass)}/${encodeURIComponent(id)}.${encodeURIComponent(ext)}`}
-async function stalkerApi(portalUrl,mac,token,params){
+async function stalkerApi(portalUrl,mac,token,params,allowPrivate=false,allowHttp=false){
  const root=portalUrl.replace(/\/c$/i,'');
  const ep=root+'/portal.php?'+params+'&JsHttpRequest=1-xml';
+ fallbackValidatedUrl(ep,allowPrivate,allowHttp);
  const headers={'Cookie':'mac='+encodeURIComponent(mac),'X-User-Agent':'Model: MAG250; Link: WiFi'};
  if(token)headers['Authorization']='Bearer '+token;
  const invoke=tauriCore();
- if(invoke)return invoke('stalker_request',{portalUrl,mac,token:token||'',params});
+ if(invoke)return invoke('stalker_request',{portalUrl,mac,token:token||'',params,allowPrivate:Boolean(allowPrivate),allowHttp:Boolean(allowHttp)});
  const http=window.Capacitor?.isNativePlatform?.()&&window.Capacitor?.Plugins?.CapacitorHttp;
- if(http){const r=await http.get({url:ep,headers,responseType:'json',connectTimeout:15000,readTimeout:30000});
-  if(r.status<200||r.status>=300)throw new Error('Portal returned '+r.status);
-  return typeof r.data==='string'?JSON.parse(r.data):r.data}
- const r=await fetch(ep,{headers,signal:AbortSignal.timeout(30000)});
- if(!r.ok)throw new Error('Portal returned '+r.status);return r.json();
+ if(http)return fallbackCapacitorRequest(http,ep,{headers,fresh:false,timeout:30000,responseType:'json',allowPrivate,allowHttp});
+ const r=await fallbackBrowserFetch(ep,{headers,fresh:false,timeout:30000,allowPrivate,allowHttp});
+ if(!r.ok){await fallbackCancelBody(r);throw new Error('Portal returned '+r.status);}
+ return fallbackReadLimitedJson(r,MAX_RESPONSE_BYTES);
+}
+const FALLBACK_REDIRECT_STATUSES=[301,302,303,307,308];
+const FALLBACK_REDIRECT_LIMIT=10;
+function fallbackValidatedUrl(raw,allowPrivate,allowHttp){
+ let u;
+ try{u=new URL(String(raw));}catch{throw new Error('Enter a valid HTTP or HTTPS URL.');}
+ if(!['http:','https:'].includes(u.protocol))throw new Error('Only HTTP and HTTPS URLs are supported.');
+ if(u.protocol==='http:'&&!allowHttp)throw new Error('This connection uses unencrypted HTTP. Edit the playlist and confirm the HTTP warning to continue.');
+ if(u.username||u.password)throw new Error('URLs with embedded usernames or passwords are not supported.');
+ if(!allowPrivate&&PulseFormats.isLocalAddress(u.href))throw new Error('This address is on a local or private network. Enable local network access for this playlist if you trust it.');
+ return u;
+}
+function fallbackEnforceDestination(u,allowPrivate){
+ if(!allowPrivate&&!PulseFormats.isIpLiteral(u.href))throw new Error('This browser connection cannot verify the resolved network address. Use the desktop or Android app for hostnames, or enable local network access if you trust this network.');
+ return u;
+}
+function fallbackSameOrigin(left,right){return left.origin===right.origin;}
+function fallbackHeader(headers,name){
+ if(!headers)return '';
+ if(typeof headers.get==='function'){const value=headers.get(name);return value==null?'':String(value);}
+ const target=name.toLowerCase();
+ for(const key of Object.keys(headers)){
+  if(key.toLowerCase()===target){
+   const value=headers[key];
+   return Array.isArray(value)?(value.length?String(value[0]):''):(value==null?'':String(value));
+  }
+ }
+ return '';
+}
+function fallbackNextRedirect(current,location,allowPrivate,allowHttp){
+ if(!location)throw new Error('The server sent an invalid redirect.');
+ let next;
+ try{next=new URL(location,current);}catch{throw new Error('The server sent an invalid redirect.');}
+ return fallbackEnforceDestination(fallbackValidatedUrl(next.href,allowPrivate,allowHttp),allowPrivate);
+}
+function fallbackHeadersFor(initial,current,headers,fresh){
+ const out={...(fallbackSameOrigin(initial,current)?(headers||{}):{})};
+ if(fresh&&fallbackSameOrigin(initial,current)){
+  out['Cache-Control']='no-cache, no-store';out['Pragma']='no-cache';
+ }
+ return out;
+}
+async function fallbackBrowserFetch(url,opts){
+ const initial=fallbackEnforceDestination(fallbackValidatedUrl(url,opts.allowPrivate,opts.allowHttp),opts.allowPrivate);
+ let current=initial;
+ for(let redirects=0;;redirects++){
+  const headers=fallbackHeadersFor(initial,current,opts.headers,opts.fresh);
+  const init={redirect:'manual',...(opts.fresh?{cache:'no-store'}:{}),...(Object.keys(headers).length?{headers}:{}),signal:AbortSignal.timeout(opts.timeout)};
+  const response=await fetch(current.href,init);
+  if(response.type==='opaqueredirect'||response.status===0){
+   await fallbackCancelBody(response);
+   throw new Error('The server sent a redirect that cannot be safely validated.');
+  }
+  if(FALLBACK_REDIRECT_STATUSES.includes(response.status)){
+   const location=response.headers?.get?.('location')||'';
+   await fallbackCancelBody(response);
+   if(redirects>=FALLBACK_REDIRECT_LIMIT)throw new Error('Too many redirects.');
+   current=fallbackNextRedirect(current,location,opts.allowPrivate,opts.allowHttp);
+   continue;
+  }
+  return response;
+ }
+}
+async function fallbackCapacitorRequest(_http,url,opts){
+ fallbackEnforceDestination(fallbackValidatedUrl(url,opts.allowPrivate,opts.allowHttp),opts.allowPrivate);
+ // Capacitor's native HTTP handler buffers the complete response before
+ // returning it, so the frontend cannot cap memory use while reading. Fail
+ // closed instead of accepting an unbounded native response.
+ throw new Error('This connection cannot enforce a bounded response size. Use the desktop or Android app.');
+}
+const MAX_RESPONSE_BYTES=64*1024*1024;
+const MAX_IMAGE_BYTES=8*1024*1024;
+async function fallbackCancelBody(response){
+ const body=response?.body;
+ if(body&&typeof body.cancel==='function'){
+  try{await body.cancel();}catch{}
+ }
+}
+function fallbackByteView(value){
+ if(value&&typeof value.byteLength==='number'&&typeof value.byteOffset==='number'&&value.buffer)
+  return new Uint8Array(value.buffer,value.byteOffset,value.byteLength);
+ if(value&&typeof value.byteLength==='number'&&!value.buffer)return new Uint8Array(value);
+ return null;
+}
+async function fallbackReadLimitedBytes(response,limit){
+ const declared=fallbackHeader(response?.headers,'content-length');
+ if(declared){
+  const length=Number(declared.trim());
+  if(Number.isFinite(length)&&length>limit){
+   await fallbackCancelBody(response);
+   throw new Error('Server response is too large.');
+  }
+ }
+ const body=response?.body;
+ if(!body||typeof body.getReader!=='function')throw new Error('The server response cannot be read safely.');
+ const reader=body.getReader();
+ const chunks=[];
+ let total=0,cancelled=false;
+ const cancel=async()=>{if(cancelled)return;cancelled=true;try{await reader.cancel();}catch{}};
+ try{
+  for(;;){
+   const part=await reader.read();
+   if(part.done)break;
+   const chunk=fallbackByteView(part.value);
+   if(!chunk)throw new Error('The server response cannot be read safely.');
+   total+=chunk.byteLength;
+   if(total>limit){await cancel();throw new Error('Server response is too large.');}
+   chunks.push(chunk);
+  }
+ }catch(error){await cancel();throw error;}
+ const bytes=new Uint8Array(total);
+ let offset=0;
+ for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+ return bytes;
+}
+async function fallbackReadLimitedText(response,limit){
+ const bytes=await fallbackReadLimitedBytes(response,limit);
+ try{return new TextDecoder('utf-8').decode(bytes);}catch{throw new Error('Could not read the server response.');}
+}
+async function fallbackReadLimitedJson(response,limit){
+ const text=await fallbackReadLimitedText(response,limit);
+ try{return JSON.parse(text);}catch{throw new Error('Invalid JSON response.');}
+}
+function allowedImageMime(value){
+ const mime=String(value||'').split(';')[0].trim().toLowerCase();
+ return ({'image/png':'image/png','image/apng':'image/png','image/jpeg':'image/jpeg','image/jpg':'image/jpeg','image/pjpeg':'image/jpeg','image/gif':'image/gif','image/webp':'image/webp','image/bmp':'image/bmp','image/x-ms-bmp':'image/bmp','image/x-icon':'image/x-icon','image/vnd.microsoft.icon':'image/x-icon','image/avif':'image/avif'})[mime]||'';
+}
+function base64ImageBytes(value){
+ if(typeof value!=='string'||!value)throw new Error('Unsupported image response.');
+ if(value.length>Math.ceil(MAX_IMAGE_BYTES/3)*4)throw new Error('Unsupported image response.');
+ let binary;
+ try{binary=atob(value);}catch{throw new Error('Unsupported image response.');}
+ if(!binary.length||binary.length>MAX_IMAGE_BYTES)throw new Error('Unsupported image response.');
+ const bytes=new Uint8Array(binary.length);
+ for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+ return bytes;
+}
+async function requestImageBlob(rawUrl,allowPrivate,allowHttp){
+ const url=fallbackValidatedUrl(rawUrl,allowPrivate,allowHttp).href;
+ const invoke=tauriCore();
+ if(invoke){
+  const result=await invoke('image_request',{url,allowPrivate:Boolean(allowPrivate),allowHttp:Boolean(allowHttp)});
+  const mime=allowedImageMime(result?.mime);if(!mime)throw new Error('Unsupported image response.');
+  return new Blob([base64ImageBytes(result?.data)],{type:mime});
+ }
+ const http=window.Capacitor?.isNativePlatform?.()&&window.Capacitor?.Plugins?.CapacitorHttp;
+ if(http)return fallbackCapacitorRequest(http,url,{headers:{},fresh:false,timeout:15000,responseType:'blob',allowPrivate,allowHttp});
+ const r=await fallbackBrowserFetch(url,{headers:{},fresh:false,timeout:15000,allowPrivate,allowHttp});
+ if(!r.ok){await fallbackCancelBody(r);throw new Error('Server returned '+r.status);}
+ const mime=allowedImageMime(fallbackHeader(r.headers,'content-type'));
+ if(!mime){await fallbackCancelBody(r);throw new Error('Unsupported image response.');}
+ const buffer=await fallbackReadLimitedBytes(r,MAX_IMAGE_BYTES);
+ if(!buffer.byteLength)throw new Error('Unsupported image response.');
+ return new Blob([buffer],{type:mime});
+}
+let imageRun=0;
+async function loadImageInto(el,rawUrl){
+ if(!el||!rawUrl)return false;
+ const run=String(++imageRun);el.dataset.imageRun=run;
+ try{
+  const blob=await requestImageBlob(rawUrl,Boolean(A?.allowLocal),Boolean(A?.allowHttp));
+  if(el.dataset.imageRun!==run||el.isConnected===false)return false;
+  if(el._pulseImageUrl)URL.revokeObjectURL(el._pulseImageUrl);
+  const objectUrl=URL.createObjectURL(blob);el._pulseImageUrl=objectUrl;
+  const release=()=>{if(el._pulseImageUrl===objectUrl){URL.revokeObjectURL(objectUrl);el._pulseImageUrl='';}};
+  el.onload=()=>{release();if(el.style)el.style.visibility='visible'};
+  el.onerror=()=>{release();if(el.style)el.style.visibility='hidden'};
+  el.src=objectUrl;
+  return true;
+ }catch{
+  if(el.dataset.imageRun===run&&el.style)el.style.visibility='hidden';
+  return false;
+ }
+}
+function loadImageElements(root){
+ root.querySelectorAll('img[data-image]').forEach(el=>{
+  const raw=el.dataset.image||'';el.removeAttribute('data-image');
+  if(raw)loadImageInto(el,raw);
+ });
 }
 function checkSaved(){
  const list=store.get(),run=++healthRun;let next=0;
@@ -387,10 +621,12 @@ function checkSaved(){
   while(run===healthRun&&next<list.length){
    const i=next++,item=list[i],t=acctType(item);
    try{
+    const policy=accountPolicyError(item);if(policy)throw new Error(policy);
+    if(t==='xtream'&&!item.pass)throw new Error('Password not saved. Open this playlist in “Edit playlist”, enter the password, tick “Remember password on this device”, then click “Save changes” to save it on this device.');
     if(t==='m3u-file'){if(run===healthRun)health[i]={state:'ok',text:'Local playlist ready'}}
-    else if(t==='m3u'){const txt=await request(item.url,'text',true);if(!txt||!/#EXTM3U|#EXTINF|https?:\/\//i.test(txt))throw new Error('Invalid M3U playlist.');if(run===healthRun)health[i]={state:'ok',text:'M3U playlist reachable'}}
-    else if(t==='stalker'){const j=await stalkerApi(item.url,item.mac,'','type=stb&action=handshake&token=');if(!j?.js?.token)throw new Error('Portal handshake failed.');if(run===healthRun)health[i]={state:'ok',text:'Stalker portal verified'}}
-    else{if(tauriCore())await tauriCore()('check_xtream',{url:item.url,user:item.user,pass:item.pass});else await PulsePlaylist.check(item,u=>request(u,'json',true));if(run===healthRun)health[i]={state:'ok',text:'Server and login verified'}}
+    else if(t==='m3u'){const txt=await request(item.url,'text',true,Boolean(item.allowLocal),Boolean(item.allowHttp));if(!txt||!/#EXTM3U|#EXTINF|https?:\/\//i.test(txt))throw new Error('Invalid M3U playlist.');if(run===healthRun)health[i]={state:'ok',text:'M3U playlist reachable'}}
+    else if(t==='stalker'){const j=await stalkerApi(item.url,item.mac,'','type=stb&action=handshake&token=',Boolean(item.allowLocal),Boolean(item.allowHttp));if(!j?.js?.token)throw new Error('Portal handshake failed.');if(run===healthRun)health[i]={state:'ok',text:'Stalker portal verified'}}
+    else{if(tauriCore())await tauriCore()('check_xtream',{url:item.url,user:item.user,pass:item.pass,allowPrivate:Boolean(item.allowLocal),allowHttp:Boolean(item.allowHttp)});else await PulsePlaylist.check(item,u=>request(u,'json',true,Boolean(item.allowLocal),Boolean(item.allowHttp)));if(run===healthRun)health[i]={state:'ok',text:'Server and login verified'}}
    }
    catch(e){if(run===healthRun)health[i]={state:'error',text:e.message}}
    if(run===healthRun)paintHealth();
@@ -404,23 +640,33 @@ async function connect(a){
  const t=acctType(a);
  $('#err').textContent='';$('#go').textContent='Connecting…';$('#go').disabled=true;
  try{
+  const policy=accountPolicyError(a);if(policy)throw new Error(policy);
+  if(t==='xtream'&&!a.pass)throw new Error('Open “Edit playlist”, enter the password, tick “Remember password on this device”, then click “Save changes” to save it on this device.');
   cache={};xmlCache.clear();unl=false;Object.keys(np).forEach(k=>delete np[k]);
   if(t==='m3u'||t==='m3u-file'){
-   const text=t==='m3u-file'?a.m3uContent:await request(a.url,'text',true);
+   const text=t==='m3u-file'?a.m3uContent:await request(a.url,'text',true,Boolean(a.allowLocal),Boolean(a.allowHttp));
    const parsed=tauriCore()?await tauriCore()('parse_m3u',{text}):PulseFormats.parseM3U(text);
    if(!parsed.live.list.length&&!parsed.vod.list.length&&!parsed.series.list.length)throw new Error('No playable entries found in this M3U playlist.');
-   const entry={type:t,name:a.name||a.url,url:a.url,guideUrl:a.guideUrl||parsed.guideUrl||'',...(t==='m3u-file'?{m3uContent:a.m3uContent}:{})};
+   let guideUrl=a.guideUrl||'',skippedGuide=false;
+   if(!guideUrl&&parsed.guideUrl){
+    const usable=/^https?:\/\//i.test(parsed.guideUrl)&&!PulseFormats.isLocalAddress(parsed.guideUrl)&&!(PulseFormats.usesInsecureHttp(parsed.guideUrl)&&!a.allowHttp);
+    if(usable)guideUrl=parsed.guideUrl;
+    else skippedGuide=true;
+   }
+   const guideFromPlaylist=!a.guideUrl&&Boolean(guideUrl);
+   const entry={type:t,name:a.name||a.url,url:a.url,guideUrl,...(guideFromPlaylist||a.guideFromPlaylist?{guideFromPlaylist:true}:{}),allowLocal:Boolean(a.allowLocal),allowHttp:Boolean(a.allowHttp),...(t==='m3u-file'?{m3uContent:a.m3uContent}:{})};
    if(a.save){const l=store.get().filter(x=>acctKey(x)!==acctKey(entry));l.unshift(entry);store.set(l)}
    A=entry;base='';cache={live:parsed.live,vod:parsed.vod,series:parsed.series};
    $('#hname').textContent=entry.name;$('#m-exp').textContent='N/A';$('#m-con').textContent=t==='m3u-file'?'Local M3U':'M3U URL';$('#m-st').textContent='Active';
    closePlaylistForm();checkSaved();show('home');
+   if(skippedGuide)dlg('Playlist guide URL skipped','<p>This playlist points its XMLTV guide at a local/private, unencrypted HTTP, or unsupported address, so it was not loaded automatically. If you trust it, edit the playlist and enter the guide URL there (confirming local network or HTTP access when prompted).</p>','OK',()=>{});
   }else if(t==='stalker'){
-   const url=PulseFormats.normalizePortalUrl(a.url),mac=PulseFormats.validateMac(a.mac);
-   const hs=await stalkerApi(url,mac,'','type=stb&action=handshake&token=');
+   const url=PulseFormats.normalizePortalUrl(a.url),mac=PulseFormats.validateMac(a.mac),allowPrivate=Boolean(a.allowLocal),allowHttp=Boolean(a.allowHttp);
+   const hs=await stalkerApi(url,mac,'','type=stb&action=handshake&token=',allowPrivate,allowHttp);
    const token=hs?.js?.token;if(!token)throw new Error('Portal rejected the MAC address or handshake failed.');
    const [gRes,cRes]=await Promise.all([
-    stalkerApi(url,mac,token,'type=itv&action=get_genres'),
-    stalkerApi(url,mac,token,'type=itv&action=get_all_channels')
+    stalkerApi(url,mac,token,'type=itv&action=get_genres',allowPrivate,allowHttp),
+    stalkerApi(url,mac,token,'type=itv&action=get_all_channels',allowPrivate,allowHttp)
    ]);
    const cats=(Array.isArray(gRes?.js)?gRes.js:[]).map(g=>({category_id:String(g.id),category_name:String(g.title||'Category')}));
    const rawCh=cRes?.js?.data||cRes?.js||[];
@@ -428,15 +674,21 @@ async function connect(a){
     const cmd=String(ch.cmd||'').replace(/^ffmpeg\s+/i,'').trim();
     return {stream_id:String(ch.id),name:String(ch.name||'Channel'),stream_icon:ch.logo||'',category_id:String(ch.tv_genre_id||'1'),cmd,direct_url:/^https?:\/\//i.test(cmd)?cmd:''};
    });
-   const entry={type:'stalker',name:a.name||url,url,mac,guideUrl:a.guideUrl||''};
+   const entry={type:'stalker',name:a.name||url,url,mac,guideUrl:a.guideUrl||'',...(a.guideFromPlaylist?{guideFromPlaylist:true}:{}),allowLocal:Boolean(a.allowLocal),allowHttp:Boolean(a.allowHttp)};
    if(a.save){const l=store.get().filter(x=>acctKey(x)!==acctKey(entry));l.unshift(entry);store.set(l)}
    A={...entry,token};base=url;cache={live:{cats,list},vod:{cats:[],list:[]},series:{cats:[],list:[]}};
    $('#hname').textContent=entry.name;$('#m-exp').textContent='N/A';$('#m-con').textContent='MAC';$('#m-st').textContent='Active';
    closePlaylistForm();checkSaved();show('home');
   }else{
-   const {url:u,userInfo:ui}=tauriCore()?await tauriCore()('check_xtream',{url:a.url,user:a.user,pass:a.pass}):await PulsePlaylist.check(a,u=>request(u,'json',true));
-   if(a.save){const l=store.get().filter(x=>!(x.url===u&&x.user===a.user&&acctType(x)==='xtream'));l.unshift({type:'xtream',name:a.name||u,url:u,user:a.user,pass:a.pass});store.set(l)}
-   A={...a,type:'xtream',url:u};base=u;const ex=ui.exp_date;exp=ex&&ex!=='null'?new Date(ex*1000).toLocaleDateString():'No expiry';
+   const allowPrivate=Boolean(a.allowLocal),allowHttp=Boolean(a.allowHttp);
+   const {url:u,userInfo:ui}=tauriCore()?await tauriCore()('check_xtream',{url:a.url,user:a.user,pass:a.pass,allowPrivate,allowHttp}):await PulsePlaylist.check(a,u=>request(u,'json',true,allowPrivate,allowHttp));
+   if(a.save){
+    const stored={type:'xtream',name:a.name||u,url:u,user:a.user,allowLocal:Boolean(a.allowLocal),allowHttp:Boolean(a.allowHttp)};
+    if(a.savePassword&&a.pass){stored.pass=a.pass;stored.savePassword=true}
+    const l=store.get().filter(x=>!(x.url===u&&x.user===a.user&&acctType(x)==='xtream'));
+    l.unshift(stored);store.set(l)
+   }
+   A={...a,type:'xtream',url:u,pass:a.pass,allowLocal:Boolean(a.allowLocal),allowHttp:Boolean(a.allowHttp)};base=u;const ex=ui.exp_date;exp=ex&&ex!=='null'?new Date(ex*1000).toLocaleDateString():'No expiry';
    $('#hname').textContent=a.name||u;$('#m-exp').textContent=exp;$('#m-con').textContent=(ui.active_cons??0)+' / '+(ui.max_connections??'-');$('#m-st').textContent=ui.status||'Active';
    closePlaylistForm();await loadCatalog();checkSaved();show('home');
   }
@@ -571,8 +823,8 @@ function renderList(){const L=$('#list');L.className=tab==='live'?'live':'poster
  more();L.classList.remove('list-enter');void L.offsetWidth;L.classList.add('list-enter')}
 function more(){const L=$('#list');if(shown>=items.length)return;const sl=items.slice(shown,shown+120);shown+=sl.length;
  const h=sl.map((x,i)=>{const img=x.stream_icon||x.cover||'';const idx=shown-sl.length+i;
-  return `<div class="it" data-i="${idx}"><img loading="lazy" src="${esc(img)}" onerror="this.style.visibility='hidden'">${tab==='live'?`<span><b>${esc(x.name)}</b><em class="np"></em></span>`:`<span>${esc(x.name)}</span>`}</div>`}).join('');
- L.insertAdjacentHTML('beforeend',h);if(tab==='live')L.querySelectorAll('.it:not([data-o])').forEach(n=>{n.dataset.o=1;io.observe(n)})}
+  return `<div class="it" data-i="${idx}"><img loading="lazy" data-image="${esc(img)}" style="visibility:hidden">${tab==='live'?`<span><b>${esc(x.name)}</b><em class="np"></em></span>`:`<span>${esc(x.name)}</span>`}</div>`}).join('');
+ L.insertAdjacentHTML('beforeend',h);loadImageElements(L);if(tab==='live')L.querySelectorAll('.it:not([data-o])').forEach(n=>{n.dataset.o=1;io.observe(n)})}
 $('#list').onscroll=e=>{const l=e.target;if(l.scrollTop+l.clientHeight>l.scrollHeight-300)more()};
 $('#list').onclick=e=>{const ep=e.target.closest('.ep');if(ep){playUrl(ep.dataset.u,false,{title:ep.dataset.n});return}
  if(e.target.id==='back'){renderList();return}
@@ -595,7 +847,7 @@ function stop(){
  stopNativePlayer();
  $('#play-status').hidden=$('#quick-actions').hidden=true;selectedLive=null;
 }
-function info(o){$('#nfo').innerHTML=`<div class="ih">${o.img?`<img class="lg" src="${esc(o.img)}" onerror="this.remove()">`:''}<h3>${esc(o.title)}</h3></div><div class="d">${esc(o.desc||'')}</div>`}
+function info(o){const nfo=$('#nfo');nfo.innerHTML=`<div class="ih">${o.img?`<img class="lg" data-image="${esc(o.img)}" style="visibility:hidden">`:''}<h3>${esc(o.title)}</h3></div><div class="d">${esc(o.desc||'')}</div>`;loadImageElements(nfo)}
 function playUrl(u,live,meta){
  stop();info(meta||{title:''});
  startNativePlayback(u,streamHeaders(),meta?.title||'',{isLive:false});
@@ -606,22 +858,26 @@ const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){io.uno
 function pump(){while(run<3&&nq.length){const el=nq.shift(),x=el.isConnected&&items[el.dataset.i];if(!x)continue;run++;
  fetchNow(x).then(t=>{const s=el.querySelector('.np');if(s&&t)s.textContent=t}).finally(()=>{run--;pump()})}}
 const xmlCache=new Map();
-async function xmlProgrammes(url,x,n){
+async function xmlProgrammes(url,x,n,allowPrivate=false,allowHttp=false){
  const invoke=tauriCore();
- if(invoke)return invoke('xmltv_programmes',{url,channel:x.epg_channel_id||'',name:x.name||'',now:n});
- if(!xmlCache.has(url))xmlCache.set(url,request(url,'text').then(PulseGuide.parseXml).catch(e=>{xmlCache.delete(url);throw e}));
+ if(invoke)return invoke('xmltv_programmes',{url,channel:x.epg_channel_id||'',name:x.name||'',now:n,allowPrivate:Boolean(allowPrivate),allowHttp:Boolean(allowHttp)});
+ if(!xmlCache.has(url))xmlCache.set(url,request(url,'text',false,Boolean(allowPrivate),Boolean(allowHttp)).then(PulseGuide.parseXml).catch(e=>{xmlCache.delete(url);throw e}));
  const xml=await xmlCache.get(url);
  return PulseGuide.current(PulseGuide.normalize(PulseGuide.xmltv(xml,x.epg_channel_id,x.name)),n)
 }
 async function programmes(x){
  const id=encodeURIComponent(x.stream_id), n=Date.now()/1000;
- if(A.guideUrl){try{const rows=await xmlProgrammes(A.guideUrl,x,n);if(rows.length)return rows}catch{}}
+ if(A.guideUrl){
+  const allow=!A.guideFromPlaylist&&A.allowLocal===true&&PulseFormats.isLocalAddress(A.guideUrl);
+  try{const rows=await xmlProgrammes(A.guideUrl,x,n,allow,Boolean(A.allowHttp));if(rows.length)return rows}catch{}
+ }
  if(acctType(A)!=='xtream')return [];
  for(const action of ['get_simple_data_table','get_short_epg']){
   try{const j=await api(action,'&stream_id='+id+(action==='get_short_epg'?'&limit=12':''));
    const rows=PulseGuide.current(PulseGuide.normalize(j.epg_listings),n);if(rows.length)return rows}catch{}
  }
- try{return await xmlProgrammes(`${base}/xmltv.php?username=${encodeURIComponent(A.user)}&password=${encodeURIComponent(A.pass)}`,x,n)}catch{}
+ const fallbackGuide=`${base}/xmltv.php?username=${encodeURIComponent(A.user)}&password=${encodeURIComponent(A.pass)}`;
+ try{return await xmlProgrammes(fallbackGuide,x,n,Boolean(A.allowLocal&&PulseFormats.isLocalAddress(fallbackGuide)),Boolean(A.allowHttp))}catch{}
  return []
 }
 async function fetchNow(x){if(acctType(A)!=='xtream')return '';const k=x.stream_id;if(k in np)return np[k];
@@ -634,7 +890,7 @@ async function guide(x){const rows=await programmes(x), n=Date.now()/1000;
   return `<div class="g${cur?' now':''}"><span class="mono">${fmtT(e.start)}</span><span>${esc(e.title)}${cur?`<i style="width:${p}%"></i>`:''}</span></div>`}).join(''):'<div class="msg">No current guide data from this provider for this channel.</div>';
  const box=$('#epg');if(box&&guideFor===x.stream_id)box.innerHTML=h}
 function liveInfo(x){
- $('#nfo').innerHTML=`<div class="ih">${x.stream_icon?`<img class="lg" src="${esc(x.stream_icon)}" onerror="this.remove()">`:''}<h3>${esc(x.name)}</h3></div><div id="epg" class="d"><div class="msg">Loading guide…</div></div>`;
+ const nfo=$('#nfo');nfo.innerHTML=`<div class="ih">${x.stream_icon?`<img class="lg" data-image="${esc(x.stream_icon)}" style="visibility:hidden">`:''}<h3>${esc(x.name)}</h3></div><div id="epg" class="d"><div class="msg">Loading guide…</div></div>`;loadImageElements(nfo);
  $('#epg').insertAdjacentHTML('beforebegin','<h4 class="guide-title">Channel guide</h4>');
  guideFor=x.stream_id;guide(x);
 }
@@ -751,10 +1007,12 @@ async function startNativePlayback(url,headers,title,opts={}){
   else if(opts.statusEl)opts.statusEl.textContent=m;
  };
  if(!inv){setStatus('Playback needs the Rust Player app.');return false}
+ const policyError=PulseFormats.mediaPolicyError(url,A);
+ if(policyError){setStatus(policyError);return false}
  setStatus('Starting native player…');
  const b=boundsOf(el);
  try{
-  const launch=PulseNativePlayerState.launch(await inv('open_native_player',{url,userAgent:headers?.['User-Agent']||null,referer:headers?.['Referer']||null,title:title||null,embedded:true,bounds:b,slot,muted:Boolean(opts.muted),isLive:opts.isLive!==false}));
+  const launch=PulseNativePlayerState.launch(await inv('open_native_player',{url,userAgent:headers?.['User-Agent']||null,referer:headers?.['Referer']||null,title:title||null,embedded:true,bounds:b,slot,muted:Boolean(opts.muted),isLive:opts.isLive!==false,allowLocal:Boolean(A?.allowLocal),allowHttp:Boolean(A?.allowHttp)}));
   if(nativeRuns.get(slot)!==run){inv('stop_native_player',{slot}).catch(()=>{});return true}
   if(!launch.recognized){setStatus('Unsupported native player mode.');return true}
   nativePlayers.set(slot,{el,last:`${b.x},${b.y},${b.width},${b.height}`,slot,mode:launch.mode,embedded:launch.embedded,controls:launch.controls,session:launch.session,statusEl:opts.statusEl||null,status:'starting'});
@@ -859,7 +1117,10 @@ $('#sgrid').onclick=e=>{const b=e.target.closest('[data-s]');if(!b)return;const 
   if(!A)return dlg('Connect first','<p>Connect a playlist before setting its guide URL.</p>');
   return dlg('Custom XMLTV guide',`<p>Optional XMLTV URL from your provider. Leave empty to use the playlist server.</p><input id="guide-url" type="url" placeholder="https://example.com/guide.xml" value="${esc(A.guideUrl||'')}">`,'Save',()=>{
    const url=$('#guide-url').value.trim();if(url&&!/^https?:\/\//i.test(url))return 'Enter an HTTP or HTTPS URL.';
-   A.guideUrl=url;const l=store.get().map(x=>acctKey(x)===acctKey(A)?{...x,guideUrl:url}:x);
+   if(url&&PulseFormats.isLocalAddress(url)&&A.allowLocal!==true)return 'This guide URL is on a local/private network. Edit this playlist and enable local network access first.';
+   if(url&&PulseFormats.usesInsecureHttp(url)&&A.allowHttp!==true)return 'This guide URL uses unencrypted HTTP. Edit this playlist and confirm the HTTP warning first.';
+   A.guideUrl=url;delete A.guideFromPlaylist;
+   const l=store.get().map(x=>{if(acctKey(x)!==acctKey(A))return x;const {guideFromPlaylist,...rest}=x;return {...rest,guideUrl:url}});
    store.set(l);xmlCache.clear();renderSet()
   })
  }
@@ -890,7 +1151,9 @@ $('#sgrid').onclick=e=>{const b=e.target.closest('[data-s]');if(!b)return;const 
    $('#cats-hide-all').onclick=()=>document.querySelectorAll('.cats-chk input').forEach(i=>i.checked=true);
    $('#cats-show-all').onclick=()=>document.querySelectorAll('.cats-chk input').forEach(i=>i.checked=false)};
   if(cache[t])go();else Promise.all([api(K[t][0]),api(K[t][1])]).then(([c,s])=>{cache[t]={cats:Array.isArray(c)?c:[],list:Array.isArray(s)?s:[]};go()}).catch(()=>dlg('Could not load','<p>Could not load categories.</p>'))}};
-show('pl');checkSaved();
+show('pl');
+if(legacyPasswordsRemoved)dlg('Saved passwords cleared',`<p>For your security, ${legacyPasswordsRemoved} saved playlist password(s) were removed because saving is now opt-in. To save one again, open that playlist in “Edit playlist”, enter the password, tick “Remember password on this device”, then click “Save changes”. Passwords are stored unencrypted on this device.</p>`,'OK',()=>{});
+checkSaved();
 if(tauriCore()){
  tauriCore()('app_version').then(v=>{VER=v}).catch(()=>{});
  document.body.classList.add('native-player-available');bindNativeEvents();

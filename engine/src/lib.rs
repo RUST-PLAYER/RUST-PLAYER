@@ -42,6 +42,15 @@ pub struct Args {
     pub title: Option<String>,
     pub muted: bool,
     pub volume: Option<f64>,
+    pub allow_local: bool,
+    pub allow_http: bool,
+}
+
+fn parse_bool_flag(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
 }
 
 fn parse_wid(value: &str) -> Option<u64> {
@@ -78,7 +87,11 @@ where
         } else if let Some(value) = arg.strip_prefix("--volume=") {
             parsed.volume = value.parse().ok();
         } else if let Some(value) = arg.strip_prefix("--mute=") {
-            parsed.muted = matches!(value, "1" | "true" | "yes");
+            parsed.muted = parse_bool_flag(value);
+        } else if let Some(value) = arg.strip_prefix("--allow-local=") {
+            parsed.allow_local = parse_bool_flag(value);
+        } else if let Some(value) = arg.strip_prefix("--allow-http=") {
+            parsed.allow_http = parse_bool_flag(value);
         } else {
             match arg.as_str() {
                 "--wid" => {
@@ -90,6 +103,8 @@ where
                 "--referrer" => parsed.referrer = args.next(),
                 "--title" => parsed.title = args.next(),
                 "--mute" => parsed.muted = true,
+                "--allow-local" => parsed.allow_local = true,
+                "--allow-http" => parsed.allow_http = true,
                 "--volume" => {
                     parsed.volume = args.next().and_then(|value| value.parse().ok());
                 }
@@ -110,6 +125,7 @@ pub struct StreamOptions {
     pub user_agent: Option<String>,
     pub referer: Option<String>,
     pub network_timeout: Duration,
+    pub policy: playback_policy::PlaybackPolicy,
 }
 
 /// Description of a demuxed media stream.
@@ -253,5 +269,19 @@ mod args_tests {
     fn parses_decimal_windows_handle() {
         let args = parse(&["--wid=12345", "https://provider/live/1.m3u8"]);
         assert_eq!(args.wid, Some(12345));
+    }
+
+    #[test]
+    fn defaults_to_strict_media_policy_and_parses_consent_flags() {
+        let strict = parse(&["https://provider/live/1.m3u8"]);
+        assert!(!strict.allow_local);
+        assert!(!strict.allow_http);
+        let allowed = parse(&[
+            "--allow-local",
+            "--allow-http=true",
+            "https://provider/live/1.m3u8",
+        ]);
+        assert!(allowed.allow_local);
+        assert!(allowed.allow_http);
     }
 }

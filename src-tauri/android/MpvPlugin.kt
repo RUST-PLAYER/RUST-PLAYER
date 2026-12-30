@@ -29,6 +29,8 @@ class PlayArgs {
     var muted: Boolean = false
     var isLive: Boolean = true
     var slot: String? = null
+    var allowLocal: Boolean = false
+    var allowHttp: Boolean = false
 }
 
 @TauriPlugin
@@ -118,6 +120,8 @@ class MpvPlugin(private val activity: Activity) : Plugin(activity) {
             putExtra(MpvNativeActivity.EXTRA_TITLE, args.title.orEmpty())
             putExtra(MpvNativeActivity.EXTRA_MUTED, args.muted)
             putExtra(MpvNativeActivity.EXTRA_IS_LIVE, args.isLive)
+            putExtra(MpvNativeActivity.EXTRA_ALLOW_LOCAL, args.allowLocal)
+            putExtra(MpvNativeActivity.EXTRA_ALLOW_HTTP, args.allowHttp)
             putExtra(MpvNativeActivity.EXTRA_SESSION, session)
             putExtra(MpvNativeActivity.EXTRA_SLOT, slot)
         }

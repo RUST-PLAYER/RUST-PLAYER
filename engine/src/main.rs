@@ -36,6 +36,7 @@ fn options(args: &Args) -> StreamOptions {
         user_agent: args.user_agent.clone(),
         referer: args.referrer.clone(),
         network_timeout: std::time::Duration::from_secs(20),
+        policy: playback_policy::PlaybackPolicy::new(args.allow_local, args.allow_http),
     }
 }
 
@@ -167,6 +168,7 @@ fn run_standalone(args: Args) -> Result<(), String> {
         args: args.clone(),
         stdin_open: stdin_open.clone(),
         player: None,
+        pending_commands: Vec::new(),
     };
     event_loop
         .run_app(&mut app)
@@ -174,6 +176,7 @@ fn run_standalone(args: Args) -> Result<(), String> {
 }
 
 fn main() {
+    playback_policy::clear_proxy_environment();
     // The playback loop sleeps until the next video frame is due; ask Windows
     // for 1 ms timer resolution so frames are not quantised to the default
     // 15.6 ms scheduler tick.

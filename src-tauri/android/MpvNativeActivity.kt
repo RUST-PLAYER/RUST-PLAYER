@@ -85,6 +85,8 @@ class MpvNativeActivity : NativeActivity() {
         const val EXTRA_TITLE = "rust_player.title"
         const val EXTRA_MUTED = "rust_player.muted"
         const val EXTRA_IS_LIVE = "rust_player.is_live"
+        const val EXTRA_ALLOW_LOCAL = "rust_player.allow_local"
+        const val EXTRA_ALLOW_HTTP = "rust_player.allow_http"
         const val EXTRA_SESSION = "rust_player.session"
         const val EXTRA_SLOT = "rust_player.slot"
         const val EXTRA_STATUS = "rust_player.status"

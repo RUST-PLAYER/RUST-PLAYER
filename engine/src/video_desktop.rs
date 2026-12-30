@@ -313,6 +313,7 @@ pub mod standalone_support {
         pub args: Args,
         pub stdin_open: Arc<AtomicBool>,
         pub player: Option<Player>,
+        pub pending_commands: Vec<Box<Command>>,
     }
 
     impl winit::application::ApplicationHandler<UserMsg> for App {
@@ -345,6 +346,10 @@ pub mod standalone_support {
                     user_agent: self.args.user_agent.clone(),
                     referer: self.args.referrer.clone(),
                     network_timeout: std::time::Duration::from_secs(20),
+                    policy: playback_policy::PlaybackPolicy::new(
+                        self.args.allow_local,
+                        self.args.allow_http,
+                    ),
                 };
                 let mut player = Player::new(sink, options);
                 if let Some(url) = self.args.url.clone() {
@@ -354,6 +359,12 @@ pub mod standalone_support {
                     }
                     if let Some(v) = self.args.volume {
                         player.set_volume(v);
+                    }
+                }
+                let pending = std::mem::take(&mut self.pending_commands);
+                for command in pending {
+                    for event in player.apply(*command) {
+                        crate::emit_line(&event.to_json());
                     }
                 }
                 self.player = Some(player);
@@ -367,6 +378,10 @@ pub mod standalone_support {
                         for event in player.apply(*cmd) {
                             crate::emit_line(&event.to_json());
                         }
+                    } else {
+                        // Commands can arrive from stdin before the window and
+                        // player are created; preserve them in order.
+                        self.pending_commands.push(cmd);
                     }
                 }
                 UserMsg::StdinClosed => {

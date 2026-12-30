@@ -19,6 +19,7 @@ use crate::mpv_sys::{
 };
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Rounding, Sense, Stroke, Vec2};
 use glow::HasContext;
+use playback_policy::{FilteringProxy, PlaybackPolicy};
 use serde_json::Value;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,6 +40,10 @@ pub struct LoadRequest {
     pub referer: String,
     pub muted: bool,
     pub is_live: bool,
+    #[serde(default)]
+    pub allow_local: bool,
+    #[serde(default)]
+    pub allow_http: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -779,6 +784,7 @@ pub struct EmbeddedPlayer {
     tracks_dirty: bool,
     pub last_load: Option<LoadRequest>,
     pub show_track_menu: bool,
+    _proxy: Option<FilteringProxy>,
 }
 
 impl EmbeddedPlayer {
@@ -888,6 +894,7 @@ impl EmbeddedPlayer {
             tracks_dirty: false,
             last_load: None,
             show_track_menu: false,
+            _proxy: None,
         })
     }
 
@@ -918,11 +925,62 @@ impl EmbeddedPlayer {
     }
 
     fn issue_load(&mut self, req: &LoadRequest) {
+        self._proxy = None;
+        let policy = PlaybackPolicy::new(req.allow_local, req.allow_http);
+        if let Err(error) = playback_policy::validate_media_url(&req.url, policy) {
+            self.fail_load(error);
+            return;
+        }
+        let proxy = match FilteringProxy::start_for(policy) {
+            Ok(proxy) => proxy,
+            Err(error) => {
+                self.fail_load(error);
+                return;
+            }
+        };
+        let whitelist = playback_policy::protocol_whitelist_for_url(&req.url, policy);
+        let lavf_options = match proxy.as_ref() {
+            Some(proxy) => format!("http_proxy={},protocol_whitelist={whitelist}", proxy.url()),
+            None => format!("protocol_whitelist={whitelist}"),
+        };
+        let proxy_url = proxy.as_ref().map(FilteringProxy::url).unwrap_or_default();
+        if let Err(error) = self
+            .try_set_prop_string("http-proxy", &proxy_url)
+            .and_then(|()| self.try_set_prop_string("stream-lavf-o", &lavf_options))
+        {
+            self.fail_load(format!("Could not apply playback network policy: {error}"));
+            return;
+        }
+        self._proxy = proxy;
         self.set_prop_string("user-agent", req.user_agent.trim());
         self.set_prop_string("referrer", req.referer.trim());
         self.set_mute(req.muted);
         self.set_paused(false);
         self.command_async(&["loadfile", &req.url, "replace"]);
+    }
+
+    fn fail_load(&mut self, error: String) {
+        self.state.error = Some(error);
+        self.state.loading = false;
+        self.state.buffering = false;
+        self.state.loaded = false;
+    }
+
+    fn try_set_prop_string(&self, name: &str, value: &str) -> Result<(), String> {
+        let cn = cstr(name);
+        let cv = cstr(value);
+        let rc = unsafe {
+            (self.lib.set_property_string)(
+                self.mpv_handle as *mut mpv_handle,
+                cn.as_ptr(),
+                cv.as_ptr(),
+            )
+        };
+        if rc < 0 {
+            Err(self.lib.err_msg(rc).to_string())
+        } else {
+            Ok(())
+        }
     }
 
     pub fn retry(&mut self) {
