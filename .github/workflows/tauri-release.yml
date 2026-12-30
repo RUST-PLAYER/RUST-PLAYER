@@ -341,7 +341,7 @@ jobs:
       - name: Generate SHA256SUMS
         run: |
           cd release-files
-          find . -type f | sort | xargs sha256sum > SHA256SUMS.txt
+          find . -type f ! -name 'SHA256SUMS.txt' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
       - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           files: release-files/**/*

@@ -135,6 +135,11 @@ test('release workflow can report VirusTotal results after publishing', () => {
   assert.match(workflow, /RELEASE_TAG: \$\{\{ github\.ref_name \}\}/);
 });
 
+test('release checksums are generated safely for filenames containing spaces', () => {
+  assert.match(workflow, /find \. -type f ! -name 'SHA256SUMS\.txt' -print0 \| sort -z \| xargs -0 sha256sum > SHA256SUMS\.txt/);
+  assert.doesNotMatch(workflow, /find \. -type f \| sort \| xargs sha256sum/);
+});
+
 test('build caches are keyed by the pinned build scripts', () => {
   assert.match(workflow, /hashFiles\('scripts\/build-ffmpeg\.sh'\)/);
   assert.match(workflow, /hashFiles\('scripts\/package-android-native-player\.sh'\)/);
