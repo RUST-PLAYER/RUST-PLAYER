@@ -16,7 +16,6 @@ mpv_prefix_ready() {
       [[ -f "$prefix/$arch/lib/lib$lib.so" ]] || return 1
     done
   done
-  [[ -f "$prefix/x86/.ffmpeg-x86asm" ]] || return 1
 }
 
 if mpv_prefix_ready; then
@@ -26,15 +25,8 @@ else
   git init -q "$work/mpv-android"
   git -C "$work/mpv-android" fetch -q --depth 1 https://github.com/mpv-android/mpv-android.git 1a43d487d24f9512c4051f73a1475856c67ad9ac
   git -C "$work/mpv-android" checkout -q FETCH_HEAD
-  # Upstream disables FFmpeg assembly for 32-bit x86; keep it enabled and
-  # tell nasm to emit PIC so shared FFmpeg libraries link and 4K software
-  # HEVC fallback remains usable on x86 devices/emulators.
-  ffmpeg_script="$work/mpv-android/buildscripts/scripts/ffmpeg.sh"
-  if [[ -f "$ffmpeg_script" ]]; then
-    sed -i 's|cpu="i686 --disable-asm"|cpu="i686"; export NASMENV="-DPIC=1"|' "$ffmpeg_script"
-  fi
   if ! command -v nasm >/dev/null 2>&1; then
-    echo "nasm is required to build FFmpeg with x86 assembly optimizations" >&2
+    echo "nasm is required for FFmpeg x86_64 assembly optimizations" >&2
     exit 1
   fi
   cd "$work/mpv-android/buildscripts"
@@ -68,8 +60,6 @@ else
   for arch in arm64 armv7l x86 x86_64; do
     ./buildall.sh --arch "$arch" mpv
   done
-  mkdir -p "$work_prefix/x86"
-  : > "$work_prefix/x86/.ffmpeg-x86asm"
   cd "$root"
   if [[ "$prefix" != "$work_prefix" ]]; then
     rm -rf "$prefix"

@@ -32,6 +32,12 @@ default = []
 ffmpeg = ["dep:ffmpeg-sys-next"]
 ffmpeg-static = ["ffmpeg", "ffmpeg-sys-next/static"]
 
+# Local patch fixes two upstream ffmpeg-sys-next 9.1.1 build issues:
+# - static link order on Unix (dependents must precede libavutil),
+# - 32-bit Vulkan bindgen struct-size assertion.
+[patch.crates-io]
+ffmpeg-sys-next = { path = "vendor/ffmpeg-sys-next" }
+
 [target.'cfg(not(target_os = "android"))'.dependencies]
 winit = "0.30"
 softbuffer = "0.4"
