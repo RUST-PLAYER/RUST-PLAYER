@@ -1,6 +1,6 @@
 [package]
 name = "rust-player"
-version = "1.8.2"
+version = "1.8.3"
 description = "Rust Player - Xtream Codes, M3U and Stalker IPTV player"
 edition = "2021"
 
