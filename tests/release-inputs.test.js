@@ -123,6 +123,8 @@ test('Android release signing uses configured repository secrets and fails close
   assert.match(workflow, /Release tags require PULSE_ANDROID_KEYSTORE_BASE64/);
   assert.match(workflow, /--ks-pass env:KEYSTORE_PASSWORD/);
   assert.match(workflow, /--key-pass env:KEY_PASSWORD/);
+  assert.match(workflow, /apksigner" verify --verbose/);
+  assert.match(workflow, /path: dist\/\*\.apk/);
   assert.doesNotMatch(workflow, /secrets\.ANDROID_/);
 });
 

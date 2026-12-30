@@ -303,17 +303,29 @@ jobs:
             fi
           fi
           tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
-          unsigned="$(find src-tauri/gen/android/app/build/outputs/apk -name '*-unsigned.apk' | head -1)"
-          [[ -n "$unsigned" ]] || { echo 'No APK produced' >&2; exit 1; }
+          mapfile -t unsigned < <(find src-tauri/gen/android/app/build/outputs/apk -name '*-unsigned.apk' | sort)
+          [[ "${#unsigned[@]}" -gt 0 ]] || { echo 'No APK produced' >&2; exit 1; }
           mkdir -p dist
-          "$tools/zipalign" -f -p 4 "$unsigned" dist/aligned.apk
-          "$tools/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD \
-            --key-pass env:KEY_PASSWORD --out dist/rust-player-android.apk dist/aligned.apk
-          rm dist/aligned.apk "$ks"
+          for apk in "${unsigned[@]}"; do
+            base="$(basename "$apk" -unsigned.apk)"
+            case "$base" in
+              app-universal-release) out="rust-player-android.apk" ;;
+              app-arm64-release) out="rust-player-android-arm64-v8a.apk" ;;
+              app-armv7-release) out="rust-player-android-armeabi-v7a.apk" ;;
+              app-x86_64-release) out="rust-player-android-x86_64.apk" ;;
+              *) out="rust-player-${base}.apk" ;;
+            esac
+            "$tools/zipalign" -f -p 4 "$apk" dist/aligned.apk
+            "$tools/apksigner" sign --ks "$ks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD \
+              --key-pass env:KEY_PASSWORD --out "dist/$out" dist/aligned.apk
+            "$tools/apksigner" verify --verbose "dist/$out" >/dev/null
+            rm -f dist/aligned.apk
+          done
+          rm -f "$ks"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rust-player-android
-          path: dist/rust-player-android.apk
+          path: dist/*.apk
           if-no-files-found: error
 
   publish:
