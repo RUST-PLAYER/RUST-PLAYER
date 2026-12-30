@@ -1,43 +1,70 @@
 <p align="center">
-  <img src="logo.svg" width="96" height="96" alt="Rust Player logo">
+  <img src="logo.svg" width="112" height="112" alt="Rust Player logo">
 </p>
 
 <h1 align="center">Rust Player</h1>
 
 <p align="center">
-  Open-source IPTV player for Xtream Codes, M3U/M3U8, and Stalker Portals — the original HTML/CSS/JavaScript interface runs in Tauri, with Rust handling provider requests and native playback.
+  <a href="https://github.com/RUST-PLAYER/RUST-PLAYER/releases/latest"><img src="https://img.shields.io/github/v/release/RUST-PLAYER/RUST-PLAYER?label=latest%20release&color=2f81f7" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/RUST-PLAYER/RUST-PLAYER?color=2f81f7" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2f81f7" alt="Windows, macOS, Linux, and Android">
+  <img src="https://img.shields.io/badge/UI-Tauri%20v2-24c8db" alt="Tauri v2">
 </p>
 
 <p align="center">
-  <img src="docs/pulse-player-home.png" alt="Rust Player home screen" width="760">
+  <strong>Native IPTV player for Windows, macOS, Linux, Android TV, and Fire TV.</strong><br>
+  Xtream Codes · M3U/M3U8 · Stalker Portal · EPG · Native Rust/FFmpeg/libmpv playback
+</p>
+
+<p align="center">
+  <a href="https://github.com/RUST-PLAYER/RUST-PLAYER/releases/latest"><b>Download latest release</b></a>
+  ·
+  <a href="#getting-started">Getting started</a>
+  ·
+  <a href="#architecture">Architecture</a>
+  ·
+  <a href="#building-from-source">Build from source</a>
+</p>
+
+<p align="center">
+  <img src="docs/pulse-player-home.png" alt="Rust Player home screen" width="800">
 </p>
 
 > **Disclaimer:** Rust Player is a media player only. It does not provide channels, movies, series, or subscriptions. Only use playlists you have the right to access.
 
 ---
 
-## Architecture
+## Highlights
 
-Rust Player keeps its interface in `index.html` and the supporting frontend files. Tauri hosts that interface in the operating system WebView and calls the Rust backend for provider networking, playlist parsing, XMLTV, and native player control.
+- **Provider support:** Xtream Codes, M3U/M3U8 (URL or local file), and Stalker Portal (MAC).
+- **Native playback:** Windows uses the bundled Rust/FFmpeg playback engine; macOS and Linux use bundled mpv; Android uses native libmpv with OpenGL. Video is never decoded in the WebView, and there is no browser `<video>` playback path.
+- **Live TV, Movies, and Series:** Browse provider catalogs, search, hide categories, and protect adult categories with a parental PIN.
+- **EPG and catch-up:** Xtream and XMLTV programme guides with current and upcoming programme details.
+- **Multi-view:** Watch multiple streams at once in embedded GL layouts on supported platforms.
+- **Resilient streaming:** Startup playlist health checks, automatic reconnect, and HLS ↔ TS / FLV → HLS format switching.
+- **Remote-friendly UI:** Full-screen playback, keyboard/mouse controls, and Android TV / Fire TV D-pad navigation.
+- **Security-conscious networking:** Local/private network and plain-HTTP connections require explicit per-playlist consent; redirects and destinations are revalidated; provider credentials and playlist data stay on your device.
+- **Small footprint:** Tauri v2 hosts the original HTML/CSS/JavaScript interface in the operating system WebView instead of bundling Electron.
 
-- **Rust backend:** Tauri commands handle Xtream and Stalker requests, M3U parsing, XMLTV, and the local stream proxy.
-- **Native playback:** Windows uses Rust to control mpv in the HTML player's video area. macOS and Linux launch the bundled mpv window. Android launches a separate NativeActivity backed by the existing Rust/libmpv player; Tauri passes each playback request in memory.
-- **Small UI runtime:** The app uses the operating system WebView instead of bundling Electron. Video is never decoded in the WebView.
-- **No browser playback:** All video goes through the bundled mpv. If it is missing, the app shows an error.
+<p align="center">
+  <img src="docs/pulse-player-browse.png" alt="Rust Player live TV browser and playback controls" width="800">
+</p>
 
 ---
 
 ## Download
 
-Pre-built binaries and `SHA256SUMS.txt` checksums are attached to each release on the [Releases page](https://github.com/RUST-PLAYER/RUST-PLAYER/releases).
+Pre-built binaries, source archives, and `SHA256SUMS.txt` checksums are attached to each release on the [Releases page](https://github.com/RUST-PLAYER/RUST-PLAYER/releases).
 
 | Platform | Download | Notes |
 | --- | --- | --- |
 | **Firestick / Fire TV** | Downloader code: **`6711683`** | Sideload APK with embedded OpenGL / libmpv support. |
 | **Android & Android TV** | `.apk` (`aarch64`, `armv7`, `x86_64`) | Native Rust/libmpv runtime is bundled into the matching APK ABI. |
-| **Windows** | NSIS installer | Tauri app with the HTML interface and bundled mpv playback runtime. |
+| **Windows** | NSIS installer | Tauri app with the HTML interface and bundled Rust/FFmpeg playback runtime. |
 | **macOS** | `.dmg` | Bundled mpv opens in its native video window. |
 | **Linux** | `.AppImage` / `.deb` | Bundled mpv opens in its native video window. |
+
+Verify downloads against `SHA256SUMS.txt` from the same release.
 
 ---
 
@@ -46,7 +73,8 @@ Pre-built binaries and `SHA256SUMS.txt` checksums are attached to each release o
 1. Open Rust Player and select **Add playlist**.
 2. Choose **Xtream Codes**, **M3U / M3U8 (URL or local file)**, or **Stalker Portal (MAC)**.
 3. Enter your provider details and select **Save and connect**.
-4. Browse **Live TV**, **Movies**, or **Series** from the Home screen.
+4. Confirm local-network or plain-HTTP access only if your playlist server requires it.
+5. Browse **Live TV**, **Movies**, or **Series** from the Home screen.
 
 ---
 
@@ -70,6 +98,26 @@ Pre-built binaries and `SHA256SUMS.txt` checksums are attached to each release o
 
 ---
 
+## Architecture
+
+Rust Player keeps its interface in `index.html` and the supporting frontend files. Tauri hosts that interface in the operating system WebView and calls the Rust backend for provider networking, playlist parsing, XMLTV, and native player control.
+
+- **Rust backend:** Tauri commands handle Xtream and Stalker requests, M3U parsing, XMLTV, the local stream proxy, and network-policy enforcement.
+- **Native playback:** Windows uses the Rust/FFmpeg playback engine. macOS and Linux launch the bundled mpv window. Android launches a separate `NativeActivity` backed by the native Rust/libmpv player; Tauri passes each playback request in memory.
+- **Small UI runtime:** The app uses the operating system WebView instead of bundling Electron. Video is never decoded in the WebView.
+- **No browser playback:** All video goes through the native player. If it is missing, the app shows an error.
+
+---
+
+## Privacy & Security
+
+- Rust Player does not provide channels or subscriptions and only connects to servers you configure.
+- Local/private network and unencrypted HTTP access require explicit per-playlist consent. Redirect destinations are revalidated, and unpinnable fallback hosts fail closed.
+- Playlist data and credentials stay on your device. Passwords are only saved when you opt in, and the UI warns that saved passwords are stored unencrypted locally.
+- Release artifacts are published with `SHA256SUMS.txt`; third-party licenses and corresponding source links are recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+---
+
 ## Building from Source
 
 ```bash
@@ -78,10 +126,10 @@ npm test
 npm run tauri:dev
 ```
 
-The GitHub Actions workflow is configured to build separate Windows, macOS, Linux, and Android packages. It bundles mpv with desktop packages and native Rust/libmpv libraries with each Android APK ABI. Push to `RUST-PLAYER` to build artifacts, or run the release workflow manually.
+The GitHub Actions workflow builds Windows, macOS, Linux, and Android packages. It bundles mpv/FFmpeg with desktop packages and native Rust/libmpv libraries with each Android APK ABI. Push to `RUST-PLAYER` to build artifacts, run the release workflow manually, or push a `rust-v*` tag to publish a GitHub release.
 
 ---
 
 ## License
 
-Released under the [MIT License](LICENSE). The Windows installer also bundles mpv and its FFmpeg runtime from the upstream Windows build archive.
+Rust Player's own source code is released under the [MIT License](LICENSE). Bundled FFmpeg and mpv/libmpv components remain under their respective licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the files in `licenses/`.
