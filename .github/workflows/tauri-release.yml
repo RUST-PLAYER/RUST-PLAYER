@@ -213,6 +213,12 @@ jobs:
           BINDGEN_EXTRA_CLANG_ARGS: --target=i686-pc-windows-msvc
         run: |
           $ErrorActionPreference = 'Stop'
+          # ffmpeg-sys-next 9.1.x's Vulkan bindgen stub hard-codes the 64-bit
+          # VkPhysicalDeviceFeatures2 size (240 bytes), which fails clang's static
+          # assertion for 32-bit targets (228 bytes). The engine does not use
+          # Vulkan, so hide the optional FFmpeg Vulkan header from bindgen.
+          $vulkanHeader = Join-Path $env:FFMPEG_DIR 'include\libavutil\hwcontext_vulkan.h'
+          if (Test-Path $vulkanHeader) { Remove-Item -Force $vulkanHeader }
           cargo build --release --target i686-pc-windows-msvc --features ffmpeg-static --manifest-path engine/Cargo.toml
           New-Item -ItemType Directory -Force -Path src-tauri/resources/player/licenses | Out-Null
           Copy-Item engine\target\i686-pc-windows-msvc\release\rustplay.exe src-tauri\resources\player\rustplay.exe

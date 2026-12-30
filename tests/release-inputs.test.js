@@ -185,6 +185,8 @@ test('Windows releases build 32-bit and 64-bit installers with pinned FFmpeg', (
   assert.match(workflow, /--target i686-pc-windows-msvc --bundles nsis/);
   assert.match(workflow, /--features ffmpeg-static/);
   assert.match(workflow, /BINDGEN_EXTRA_CLANG_ARGS: --target=i686-pc-windows-msvc/);
+  assert.match(workflow, /include\\libavutil\\hwcontext_vulkan\.h/);
+  assert.match(workflow, /Remove-Item -Force \$vulkanHeader/);
   assert.match(workflow, /dist\\rust-player-windows-x64-setup\.exe/);
   assert.match(workflow, /dist\\rust-player-windows-x86-setup\.exe/);
   assert.match(workflow, /name: windows-x64-installer/);
