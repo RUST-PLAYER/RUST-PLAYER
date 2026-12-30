@@ -140,6 +140,31 @@ test('release checksums are generated safely for filenames containing spaces', (
   assert.doesNotMatch(workflow, /find \. -type f \| sort \| xargs sha256sum/);
 });
 
+test('Android setup installs the Rust Player launcher icons before build', () => {
+  const setupScript = fs.readFileSync(path.join(root, 'scripts/setup-android-player.sh'), 'utf8');
+  const packageScript = fs.readFileSync(path.join(root, 'scripts/package-android-native-player.sh'), 'utf8');
+  const iconRoot = path.join(root, 'src-tauri/icons/android');
+  assert.match(packageScript, /bash "\$root\/scripts\/setup-android-player\.sh"/);
+  assert.match(setupScript, /icons="\$root\/src-tauri\/icons\/android"/);
+  assert.match(setupScript, /cp -R "\$icons\/\." "\$res\/"/);
+  assert.match(setupScript, /android:roundIcon="@mipmap\/ic_launcher_round"/);
+  for (const file of [
+    'mipmap-anydpi-v26/ic_launcher.xml',
+    'mipmap-hdpi/ic_launcher.png',
+    'mipmap-mdpi/ic_launcher.png',
+    'mipmap-xhdpi/ic_launcher.png',
+    'mipmap-xxhdpi/ic_launcher.png',
+    'mipmap-xxxhdpi/ic_launcher.png',
+    'mipmap-xxxhdpi/ic_launcher_foreground.png',
+    'mipmap-xxxhdpi/ic_launcher_round.png',
+    'values/ic_launcher_background.xml'
+  ]) {
+    assert.ok(fs.existsSync(path.join(iconRoot, file)), `missing Android icon resource: ${file}`);
+  }
+  const background = fs.readFileSync(path.join(iconRoot, 'values/ic_launcher_background.xml'), 'utf8');
+  assert.match(background, /#0A0A0A/i);
+});
+
 test('build caches are keyed by the pinned build scripts', () => {
   assert.match(workflow, /hashFiles\('scripts\/build-ffmpeg\.sh'\)/);
   assert.match(workflow, /hashFiles\('scripts\/package-android-native-player\.sh'\)/);

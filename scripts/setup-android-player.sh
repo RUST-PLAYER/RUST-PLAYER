@@ -5,8 +5,16 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 android="${1:-$root/src-tauri/gen/android/app/src/main}"
 java="$android/java/com/pulse/rustplayer"
 manifest="$android/AndroidManifest.xml"
+res="$android/res"
+icons="$root/src-tauri/icons/android"
 
 [[ -f "$manifest" ]] || { echo "Run tauri android init before Android player setup" >&2; exit 1; }
+[[ -d "$res" ]] || { echo "Android resource directory is missing" >&2; exit 1; }
+[[ -d "$icons" ]] || { echo "Android icon resources are missing from src-tauri/icons/android" >&2; exit 1; }
+
+# Tauri's android init uses the stock template icon. Replace it with Rust Player's icons,
+# including the adaptive icon foreground/background and legacy launcher PNGs.
+cp -R "$icons/." "$res/"
 mkdir -p "$java"
 cp "$root/src-tauri/android/MpvPlugin.kt" "$root/src-tauri/android/MpvNativeActivity.kt" "$java/"
 
@@ -16,6 +24,10 @@ import sys
 
 path = Path(sys.argv[1])
 text = path.read_text(encoding="utf-8")
+icon = 'android:icon="@mipmap/ic_launcher"'
+round_icon = 'android:roundIcon="@mipmap/ic_launcher_round"'
+if 'android:roundIcon=' not in text and icon in text:
+    text = text.replace(icon, icon + '\n        ' + round_icon, 1)
 name = "com.pulse.rustplayer.MpvNativeActivity"
 if name not in text:
     activity = '''
@@ -31,5 +43,5 @@ if name not in text:
     if "</application>" not in text:
         raise SystemExit("Android manifest has no application element")
     text = text.replace("</application>", activity + "    </application>", 1)
-    path.write_text(text, encoding="utf-8")
+path.write_text(text, encoding="utf-8")
 PY

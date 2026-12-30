@@ -21,7 +21,7 @@
     try{
       data=await request(url+'/player_api.php?username='+encodeURIComponent(a.user)+'&password='+encodeURIComponent(a.pass)+'&_pulse_check='+Date.now());
     }catch(e){
-      const m=String(e?.message||'');
+      const m=typeof e==='string'?e:String(e?.message||'');
       if(/\b(401|403)\b/.test(m))throw new Error('Username or password rejected.');
       if(/\b404\b/.test(m)||e instanceof SyntaxError)throw new Error('This URL did not return an Xtream server response.');
       if(/Server returned \d+/.test(m))throw new Error('Server error. Try again later.');

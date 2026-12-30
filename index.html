@@ -253,6 +253,14 @@ body.native-mpv #quick-actions{display:flex!important}
 <script>
 const $=s=>document.querySelector(s), v=$('#v');
 const tauriCore=()=>globalThis.__TAURI__?.core?.invoke;
+function errorText(error,fallback='Something went wrong. Try again.'){
+ let text='';
+ if(typeof error==='string')text=error;
+ else if(error&&typeof error.message==='string')text=error.message;
+ else if(error!=null)text=String(error);
+ text=text.trim();
+ return text||fallback;
+}
 const store={get:()=>JSON.parse(localStorage.getItem('pulse_accts')||'[]'),set:a=>localStorage.setItem('pulse_accts',JSON.stringify(a))};
 let legacyPasswordsRemoved=0;
 (function migrateSavedPasswords(){
@@ -384,17 +392,15 @@ $('#go').onclick=()=>{
    const url=PulseFormats.normalizePortalUrl(rawUrl);
    const mac=PulseFormats.validateMac($('#f-mac').value);
    data={type:'stalker',name:name||url,url,mac,guideUrl,allowLocal,allowHttp};
-  }catch(err){$('#err').textContent=err.message;return}
+  }catch(err){$('#err').textContent=errorText(err);return}
  }else{
-  data={type:'xtream',name,url:rawUrl,user:$('#f-user').value.trim(),pass:$('#f-pass').value,savePassword,allowLocal,allowHttp};
+  const xtreamUrl=rawUrl&&!/^https?:\/\//i.test(rawUrl)?'http://'+rawUrl:rawUrl;
+  data={type:'xtream',name,url:xtreamUrl,user:$('#f-user').value.trim(),pass:$('#f-pass').value,savePassword,allowLocal,allowHttp};
+  if(!data.url||!data.user||!data.pass){$('#err').textContent='Enter the server URL, username and password.';return}
+  try{const u=new URL(data.url);if(!u.hostname||u.username||u.password)throw new Error()}catch{$('#err').textContent='Enter a valid server URL.';return}
  }
  if(editingIndex==null)return connect({...data,save:true});
  const l=store.get(),old=l[editingIndex];if(!old){closePlaylistForm();return}
- if(data.type==='xtream'){
-  if(!data.url||!data.user||!data.pass){$('#err').textContent='Enter the server URL, username and password.';return}
-  if(!/^https?:\/\//i.test(data.url))data.url='http://'+data.url;
-  try{const u=new URL(data.url);if(!u.hostname||u.username||u.password)throw new Error()}catch{$('#err').textContent='Enter a valid server URL.';return}
- }
  if(l.some((x,i)=>i!==editingIndex&&acctKey(x)===acctKey(data))){$('#err').textContent='A playlist with these details already exists.';return}
  const enteredPass=data.pass;
  if(data.guideUrl!==old.guideUrl)data.guideFromPlaylist=false;
@@ -628,7 +634,7 @@ function checkSaved(){
     else if(t==='stalker'){const j=await stalkerApi(item.url,item.mac,'','type=stb&action=handshake&token=',Boolean(item.allowLocal),Boolean(item.allowHttp));if(!j?.js?.token)throw new Error('Portal handshake failed.');if(run===healthRun)health[i]={state:'ok',text:'Stalker portal verified'}}
     else{if(tauriCore())await tauriCore()('check_xtream',{url:item.url,user:item.user,pass:item.pass,allowPrivate:Boolean(item.allowLocal),allowHttp:Boolean(item.allowHttp)});else await PulsePlaylist.check(item,u=>request(u,'json',true,Boolean(item.allowLocal),Boolean(item.allowHttp)));if(run===healthRun)health[i]={state:'ok',text:'Server and login verified'}}
    }
-   catch(e){if(run===healthRun)health[i]={state:'error',text:e.message}}
+   catch(e){if(run===healthRun)health[i]={state:'error',text:errorText(e)}}
    if(run===healthRun)paintHealth();
   }
  }
@@ -692,9 +698,9 @@ async function connect(a){
    $('#hname').textContent=a.name||u;$('#m-exp').textContent=exp;$('#m-con').textContent=(ui.active_cons??0)+' / '+(ui.max_connections??'-');$('#m-st').textContent=ui.status||'Active';
    closePlaylistForm();await loadCatalog();checkSaved();show('home');
   }
- }catch(e){$('#catalog-load').hidden=true;$('#err').textContent=e.message;if($('#modal').classList.contains('hide')){
+ }catch(e){const message=errorText(e);$('#catalog-load').hidden=true;$('#err').textContent=message;if($('#modal').classList.contains('hide')){
   const i=store.get().findIndex(x=>acctKey(x)===acctKey(a));
-  if(i>=0){health[i]={state:'error',text:e.message};paintHealth()}
+  if(i>=0){health[i]={state:'error',text:message};paintHealth()}
  }}
  $('#go').disabled=false;$('#go').textContent=editingIndex==null?'Save and connect':'Save changes';
 }
@@ -762,7 +768,7 @@ async function setTab(t){if(t!=='live'){closeMulti();stop()}tab=t;$('#multi-tool
    const [c,s]=await Promise.all([api(K[t][0]),api(K[t][1])]);cache[t]={cats:Array.isArray(c)?c:[],list:Array.isArray(s)?s:[]}
   }
  }}
- catch(e){$('#list').innerHTML='<div class="msg">Could not load: '+esc(e.message)+'</div>';return}
+ catch(e){$('#list').innerHTML='<div class="msg">Could not load: '+esc(errorText(e))+'</div>';return}
  if(cache[t]?.partial){
   const first=cache[t].cats.find(c=>!pin()||!ADULT.test(c.category_name));
   if(first){await loadTvCategory(t,String(first.category_id));return}
@@ -1031,7 +1037,7 @@ async function startNativePlayback(url,headers,title,opts={}){
   return true;
  }catch(err){
   if(nativeRuns.get(slot)!==run)return true;
-  setStatus(String(err||'Could not start native mpv player'));
+  setStatus(errorText(err,'Could not start native mpv player'));
   return true;
  }
 }

@@ -616,6 +616,70 @@ test('fallback image loader contacts a local image only with explicit local HTTP
   }
 });
 
+function newPlaylistFixture(tauriCore) {
+  const elements = new Map();
+  function $(selector) {
+    if (!elements.has(selector)) elements.set(selector, {
+      value:'', textContent:'', innerHTML:'', checked:false, disabled:false,
+      focus(){}, addEventListener(){}, dataset:{}, classList:{add(){},remove(){},contains(){return false}}
+    });
+    return elements.get(selector);
+  }
+  let stored = [];
+  const context = vm.createContext({
+    $, URL, encodeURIComponent, PulseFormats, AbortSignal, TextDecoder, Uint8Array, Blob, atob,
+    A:null, base:'', cache:{}, exp:'', unl:false, xmlCache:new Map(), np:{},
+    store:{get:()=>stored,set:a=>{stored=structuredClone(a)}},
+    show(){}, checkSaved(){}, loadCatalog:async()=>{}, closePlaylistForm(){},
+    errorText(error,fallback='Something went wrong. Try again.'){
+      let text='';
+      if(typeof error==='string')text=error;
+      else if(error&&typeof error.message==='string')text=error.message;
+      else if(error!=null)text=String(error);
+      text=text.trim();
+      return text||fallback;
+    },
+    tauriCore, window:{}, fetch:async()=>{throw new Error('browser fetch must not be used')},
+    structuredClone
+  });
+  const networkCode = html.slice(html.indexOf('function accountNetworkUrls'), html.indexOf('let A=null'));
+  const formCode = html.slice(html.indexOf('let editingIndex=null'), html.indexOf('const K={'));
+  vm.runInContext(networkCode + '\n' + formCode, context);
+  return {context,$,get:()=>stored};
+}
+
+test('new Xtream playlist surfaces native string errors instead of silently resetting', async () => {
+  let calls = 0;
+  const f = newPlaylistFixture(() => async name => {
+    calls++;
+    assert.equal(name, 'check_xtream');
+    throw 'Cannot reach the server. Check the URL and internet connection.';
+  });
+  f.$('#f-type').value = 'xtream';
+  f.$('#f-url').value = 'http://example.invalid:8080';
+  f.$('#f-user').value = 'synthetic';
+  f.$('#f-pass').value = 'synthetic-secret';
+  f.$('#f-http-ok').checked = true;
+  await f.$('#go').onclick();
+  assert.equal(calls, 1, `err=${f.$('#err').textContent}`);
+  assert.equal(f.$('#err').textContent, 'Cannot reach the server. Check the URL and internet connection.');
+  assert.equal(f.$('#go').disabled, false);
+  assert.equal(f.$('#go').textContent, 'Save and connect');
+  assert.equal(f.get().length, 0);
+});
+
+test('new Xtream playlist validates required fields before calling native connect', async () => {
+  let calls = 0;
+  const f = newPlaylistFixture(() => async () => { calls++; throw 'unexpected invoke'; });
+  f.$('#f-type').value = 'xtream';
+  f.$('#f-url').value = 'http://example.invalid:8080';
+  f.$('#f-http-ok').checked = true;
+  const result = f.$('#go').onclick();
+  assert.equal(result, undefined);
+  assert.equal(calls, 0);
+  assert.equal(f.$('#err').textContent, 'Enter the server URL, username and password.');
+});
+
 test('password-saving guidance gives complete steps and discloses unencrypted storage', () => {
   const field = html.match(/id="f-save-pass"[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/)?.[1] || '';
   const savedPlaylist = html.match(/t==='xtream'&&!x\.pass\?'([^']*)'/)?.[1] || '';

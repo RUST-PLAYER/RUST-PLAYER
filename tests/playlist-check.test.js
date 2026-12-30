@@ -23,5 +23,6 @@ test('reports safe, distinct errors for rejection, wrong endpoint and network fa
   await assert.rejects(check(account,async()=>({html:'wrong'})),/Xtream server response/);
   await assert.rejects(check(account,async()=>{throw Error('Server returned 404')}),/Xtream server response/);
   await assert.rejects(check(account,async()=>{throw Error('Server returned 403')}),/Username or password rejected/);
+  await assert.rejects(check(account,async()=>{throw 'Server returned 403'}),/Username or password rejected/);
   await assert.rejects(check(account,async()=>{throw Error('failed https://example.test/?password=p&x')}),e=>!e.message.includes('p&x')&&/Cannot reach/.test(e.message));
 });
